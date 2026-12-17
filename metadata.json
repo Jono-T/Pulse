@@ -1,0 +1,6 @@
+{
+  "name": "Pulse",
+  "description": "Offline, hardware-locked wellness vault and adaptive session trainer with SQLCipher encryption and password-encrypted archive export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

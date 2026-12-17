@@ -1,0 +1,541 @@
+package com.example
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.compose.collectAsLazyPagingItems
+import com.example.data.EntryWithDetails
+import com.example.data.PulseEntryEntity
+import com.example.ui.VaultViewModel
+import com.example.ui.components.LocalSuppressNextStopLock
+import com.example.ui.composer.EntryComposerDialog
+import com.example.ui.edge.ActiveSessionScreen
+import com.example.ui.edge.EdgeModeHubScreen
+import com.example.ui.edge.EdgeSessionViewModel
+import com.example.ui.insights.InsightsScreen
+import com.example.ui.insights.SettingsAndSecurityScreen
+import com.example.ui.lock.VaultLockGateScreen
+import com.example.ui.overview.EntryDetailDialog
+import com.example.ui.overview.HistoryScreen
+import com.example.ui.overview.OverviewScreen
+import com.example.ui.theme.PulseTheme
+import kotlinx.coroutines.launch
+
+private enum class PulseTab(val label: String) {
+    OVERVIEW("Overview"),
+    HISTORY("History"),
+    EDGE("Edge Mode"),
+    INSIGHTS("Insights"),
+    SETTINGS("Settings")
+}
+
+class MainActivity : FragmentActivity() {
+
+    private val vaultVm: VaultViewModel by viewModels()
+    private val edgeVm: EdgeSessionViewModel by viewModels()
+
+    private var expectingExternalPickerStop = false
+    private var awaitingExternalPickerReturn = false
+    private var externalPickerLaunchedAtMonoMs = 0L
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                expectingExternalPickerStop = false
+                awaitingExternalPickerReturn = false
+                vaultVm.lockVaultNow()
+            }
+        }
+    }
+
+    private fun markExternalPickerLaunched() {
+        expectingExternalPickerStop = true
+        awaitingExternalPickerReturn = false
+        externalPickerLaunchedAtMonoMs = SystemClock.elapsedRealtime()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // Harden window against screenshots, Recents thumbnails, tapjacking overlays, autofill & accessibility scraping
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window.setHideOverlayWindows(true)
+        }
+        window.decorView.apply {
+            filterTouchesWhenObscured = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
+            }
+        }
+
+        registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        enableEdgeToEdge()
+
+        setContent {
+            val config by vaultVm.configFlow.collectAsStateWithLifecycle()
+            val isUnlocked by vaultVm.isUnlocked.collectAsStateWithLifecycle()
+            val isDerivingKey by vaultVm.isDerivingKey.collectAsStateWithLifecycle()
+            val lockError by vaultVm.lockError.collectAsStateWithLifecycle()
+            val keyInvalidated by vaultVm.keyInvalidated.collectAsStateWithLifecycle()
+
+            val activeConfig = config
+            PulseTheme(
+                preset = activeConfig?.themePreset ?: com.example.ui.theme.ThemePreset.OBSIDIAN_VAULT,
+                accent = activeConfig?.accentPalette ?: com.example.ui.theme.AccentPalette.SURGICAL_TEAL
+            ) {
+                if (activeConfig == null) {
+                    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {}
+                } else if (!isUnlocked) {
+                    val noDeviceLock = remember(activeConfig.isInitialized) {
+                        !vaultVm.keystoreManager.hasDeviceAuthAvailable()
+                    }
+                    VaultLockGateScreen(
+                        config = activeConfig,
+                        isDerivingKey = isDerivingKey,
+                        errorMessage = lockError,
+                        keyInvalidated = keyInvalidated,
+                        noDeviceLockAvailable = noDeviceLock,
+                        onSetupVault = { strict, pass ->
+                            vaultVm.beginInitialSetup(
+                                activity = this@MainActivity,
+                                strictMode = strict,
+                                passphraseChars = pass.takeIf { it.isNotEmpty() }?.toCharArray()
+                            )
+                        },
+                        onUnlockVault = { pass ->
+                            vaultVm.beginUnlock(
+                                activity = this@MainActivity,
+                                passphraseChars = pass?.toCharArray()
+                            )
+                        },
+                        onRecoverVault = { code, pass ->
+                            vaultVm.recoverWithCode(
+                                activity = this@MainActivity,
+                                recoveryCode = code,
+                                passphraseChars = pass?.toCharArray()
+                            )
+                        }
+                    )
+                } else {
+                    CompositionLocalProvider(LocalSuppressNextStopLock provides ::markExternalPickerLaunched) {
+                        PulseUnlockedApp(
+                            activity = this@MainActivity,
+                            vaultVm = vaultVm,
+                            edgeVm = edgeVm
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (awaitingExternalPickerReturn &&
+            SystemClock.elapsedRealtime() - externalPickerLaunchedAtMonoMs >= 2 * 60_000L
+        ) {
+            awaitingExternalPickerReturn = false
+            vaultVm.lockVaultNow()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        expectingExternalPickerStop = false
+        awaitingExternalPickerReturn = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val elapsedSinceLaunch = SystemClock.elapsedRealtime() - externalPickerLaunchedAtMonoMs
+        val shouldSuppress = expectingExternalPickerStop && elapsedSinceLaunch < 15_000L
+        expectingExternalPickerStop = false
+        if (shouldSuppress) {
+            awaitingExternalPickerReturn = true
+            return
+        }
+        awaitingExternalPickerReturn = false
+        // Immediate unconditional cryptographic lock & memory zeroing on leave
+        vaultVm.lockVaultNow()
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(screenOffReceiver) }
+        super.onDestroy()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val volEnabled = vaultVm.featureSettings.value.enableVolumeButtonInput
+        if (edgeVm.handleHardwareKeyDown(keyCode, volEnabled)) {
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+}
+
+@Composable
+private fun PulseUnlockedApp(
+    activity: FragmentActivity,
+    vaultVm: VaultViewModel,
+    edgeVm: EdgeSessionViewModel
+) {
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val config by vaultVm.configFlow.collectAsStateWithLifecycle()
+    val settings by vaultVm.featureSettings.collectAsStateWithLifecycle()
+    val tags by vaultVm.tags.collectAsStateWithLifecycle()
+    val dailyRollups by vaultVm.dailyRollups.collectAsStateWithLifecycle()
+    val weeklyRollups by vaultVm.weeklyRollups.collectAsStateWithLifecycle()
+    val histogramBins by vaultVm.histogramBins.collectAsStateWithLifecycle()
+    val techniqueStats by vaultVm.techniqueStats.collectAsStateWithLifecycle()
+    val pinnedRoutines by vaultVm.pinnedRoutines.collectAsStateWithLifecycle()
+    val allRoutines by vaultVm.allRoutines.collectAsStateWithLifecycle()
+    val coachModel by vaultVm.coachModel.collectAsStateWithLifecycle()
+    val programs by vaultVm.programs.collectAsStateWithLifecycle()
+    val achievements by vaultVm.achievements.collectAsStateWithLifecycle()
+    val cards by vaultVm.cards.collectAsStateWithLifecycle()
+    val activeChallenge by vaultVm.activeChallenge.collectAsStateWithLifecycle()
+    val quests by vaultVm.quests.collectAsStateWithLifecycle()
+    val kegels by vaultVm.kegels.collectAsStateWithLifecycle()
+    val completedSessions by vaultVm.completedSessions.collectAsStateWithLifecycle()
+
+    val recoveryBanner by vaultVm.justGeneratedRecoveryCode.collectAsStateWithLifecycle()
+    val promptExportBanner by vaultVm.promptExportAfterRecovery.collectAsStateWithLifecycle()
+    val pendingCheckpoint by vaultVm.pendingCheckpointedSession.collectAsStateWithLifecycle()
+    val vaultMsg by vaultVm.statusMessage.collectAsStateWithLifecycle()
+    val edgeMsg by edgeVm.edgeActionMessage.collectAsStateWithLifecycle()
+    val isBusy by vaultVm.isDerivingKey.collectAsStateWithLifecycle()
+
+    val isSessionOpen by edgeVm.isSessionScreenOpen.collectAsStateWithLifecycle()
+    val sessionState by edgeVm.sessionState.collectAsStateWithLifecycle()
+    val elapsedSec by edgeVm.visibleElapsedSec.collectAsStateWithLifecycle()
+    val phaseRemSec by edgeVm.visiblePhaseRemSec.collectAsStateWithLifecycle()
+    val isBlackout by edgeVm.isBlackoutMode.collectAsStateWithLifecycle()
+    val isLowLight by edgeVm.isLowLightMode.collectAsStateWithLifecycle()
+    val headphonesConnected by edgeVm.cueController.headphonesConnected.collectAsStateWithLifecycle()
+    val speakerOverride by edgeVm.speakerOverride.collectAsStateWithLifecycle()
+    val audioCuesEnabled by edgeVm.audioCuesEnabled.collectAsStateWithLifecycle()
+    val ambientSound by edgeVm.ambientSound.collectAsStateWithLifecycle()
+    val awaitingPostSave by edgeVm.postSessionAwaitingSave.collectAsStateWithLifecycle()
+    val replayEvents by edgeVm.replayEvents.collectAsStateWithLifecycle()
+    val compareEvents by edgeVm.compareEvents.collectAsStateWithLifecycle()
+
+    val searchQuery by vaultVm.searchQuery.collectAsStateWithLifecycle()
+    val selectedTag by vaultVm.selectedTagFilter.collectAsStateWithLifecycle()
+    val selectedContext by vaultVm.selectedContextFilter.collectAsStateWithLifecycle()
+    val pagingItems = vaultVm.pagedHistory.collectAsLazyPagingItems()
+
+    var currentTab by remember { mutableStateOf(PulseTab.OVERVIEW) }
+    var showComposer by remember { mutableStateOf(false) }
+    var editingEntry by remember { mutableStateOf<EntryWithDetails?>(null) }
+    var viewingEntry by remember { mutableStateOf<EntryWithDetails?>(null) }
+
+    LaunchedEffect(settings.isEdgeModeHidden) {
+        if (settings.isEdgeModeHidden && currentTab == PulseTab.EDGE) {
+            currentTab = PulseTab.OVERVIEW
+        }
+    }
+
+    LaunchedEffect(vaultMsg) {
+        val m = vaultMsg ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(m)
+        vaultVm.clearStatusMessage()
+    }
+    LaunchedEffect(edgeMsg) {
+        val m = edgeMsg ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(m)
+        edgeVm.clearMessage()
+    }
+
+    if (isSessionOpen && !settings.isEdgeModeHidden) {
+        ActiveSessionScreen(
+            state = sessionState,
+            elapsedSec = elapsedSec,
+            phaseRemSec = phaseRemSec,
+            isBlackout = isBlackout,
+            isLowLight = isLowLight,
+            headphonesConnected = headphonesConnected,
+            speakerOverride = speakerOverride,
+            audioCuesEnabled = audioCuesEnabled,
+            ambientSound = ambientSound,
+            awaitingPostSave = awaitingPostSave,
+            completedSessions = completedSessions,
+            replayEvents = replayEvents,
+            compareEvents = compareEvents,
+            onTapEdge = { edgeVm.onEdgeTap() },
+            onTapCloseCall = { edgeVm.onCloseCallTap() },
+            onPause = { edgeVm.onPauseTap() },
+            onResume = { edgeVm.onResumeTap() },
+            onArousalChange = { edgeVm.onArousalSliderChange(it) },
+            onLostControl = { edgeVm.onLostControlTap() },
+            onStop = { edgeVm.onStopSessionTap() },
+            onDismissBreakNudge = { edgeVm.onDismissBreakNudge() },
+            onToggleBlackout = { edgeVm.toggleBlackoutMode() },
+            onToggleLowLight = { edgeVm.toggleLowLightMode() },
+            onSetAmbient = { edgeVm.setAmbientSound(it) },
+            onToggleAudioCues = { edgeVm.setAudioCuesEnabled(it) },
+            onToggleSpeakerOverride = { edgeVm.setSpeakerOverride(it) },
+            onSaveCompleted = { f, d, t, n -> edgeVm.saveCompletedSession(f, d, t, n) },
+            onDiscardCompleted = { edgeVm.discardCompletedSession() },
+            onSelectCompareSession = { edgeVm.loadCompareEvents(it) },
+            onCloseFinished = { edgeVm.closeSessionScreen() }
+        )
+        return
+    }
+
+    val visibleTabs = remember(settings.isEdgeModeHidden) {
+        if (settings.isEdgeModeHidden) {
+            listOf(PulseTab.OVERVIEW, PulseTab.HISTORY, PulseTab.INSIGHTS, PulseTab.SETTINGS)
+        } else {
+            PulseTab.entries
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            floatingActionButton = {
+                if (currentTab == PulseTab.OVERVIEW || currentTab == PulseTab.HISTORY) {
+                    FloatingActionButton(
+                        onClick = {
+                            editingEntry = null
+                            showComposer = true
+                        },
+                        modifier = Modifier.testTag("fab_new_entry")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.log_entry_cta))
+                    }
+                }
+            },
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar {
+                        visibleTabs.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentTab == tab,
+                                onClick = { currentTab = tab },
+                                icon = { TabIcon(tab) },
+                                label = { Text(tab.label) }
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail) {
+                    NavigationRail {
+                        visibleTabs.forEach { tab ->
+                            NavigationRailItem(
+                                selected = currentTab == tab,
+                                onClick = { currentTab = tab },
+                                icon = { TabIcon(tab) },
+                                label = { Text(tab.label) }
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    when (currentTab) {
+                        PulseTab.OVERVIEW -> OverviewScreen(
+                            dailyRollups = dailyRollups,
+                            pinnedRoutines = pinnedRoutines,
+                            activeChallenge = activeChallenge,
+                            quests = quests,
+                            settings = settings,
+                            recoveryCodeBanner = recoveryBanner,
+                            promptExportBanner = promptExportBanner,
+                            pendingCheckpoint = pendingCheckpoint,
+                            onDismissRecoveryBanner = { vaultVm.dismissRecoveryCodeBanner() },
+                            onGoToExport = { currentTab = PulseTab.SETTINGS },
+                            onResumeCheckpoint = { cp ->
+                                vaultVm.clearPendingCheckpointBanner()
+                                edgeVm.resumeCheckpointedSession(cp, settings)
+                            },
+                            onDiscardCheckpoint = { vaultVm.dismissCheckpointedSessionAsEnded() },
+                            onStartPinnedRoutine = { r -> edgeVm.startRoutineSession(r, cards, -1, false, false, settings) },
+                            onOpenComposer = {
+                                editingEntry = null
+                                showComposer = true
+                            },
+                            onLockNow = { vaultVm.lockVaultNow() }
+                        )
+                        PulseTab.HISTORY -> HistoryScreen(
+                            pagingItems = pagingItems,
+                            tags = tags,
+                            searchQuery = searchQuery,
+                            selectedTagId = selectedTag,
+                            selectedContext = selectedContext,
+                            isEdgeModeHidden = settings.isEdgeModeHidden,
+                            photoVault = vaultVm.photoVault,
+                            onSearchChange = { vaultVm.searchQuery.value = it },
+                            onTagSelect = { vaultVm.selectedTagFilter.value = it },
+                            onContextSelect = { vaultVm.selectedContextFilter.value = it },
+                            onOpenEntryDetail = { id ->
+                                scope.launch {
+                                    viewingEntry = vaultVm.repository.ensureSeeded().entryDao().getEntryDetailsOnce(id)
+                                }
+                            }
+                        )
+                        PulseTab.EDGE -> EdgeModeHubScreen(
+                            coachModel = coachModel,
+                            cards = cards,
+                            programs = programs,
+                            achievements = achievements,
+                            routines = allRoutines,
+                            activeChallenge = activeChallenge,
+                            kegels = kegels,
+                            settings = settings,
+                            onStartFree = { odds, hidden -> edgeVm.startFreeSession(odds, hidden, settings) },
+                            onStartGuided = { preset, tempo, rounds, odds, hidden, proto, progId ->
+                                edgeVm.startGuidedOrProtocol(preset, tempo, rounds, odds, hidden, proto, progId, settings)
+                            },
+                            onStartDeck = { odds, hidden -> edgeVm.startDeckSession(cards, odds, hidden, settings) },
+                            onStartRoutine = { r, odds, hidden, partner ->
+                                edgeVm.startRoutineSession(r, cards, odds, hidden, partner, settings)
+                            },
+                            onToggleCard = { edgeVm.toggleCardEnabled(it) },
+                            onCreateCard = { t, d -> edgeVm.saveCustomCard(t, d) },
+                            onResetPrograms = { edgeVm.resetPrograms() },
+                            onSaveRoutine = { n, d, b -> edgeVm.saveRoutineTemplate(n, d, b) },
+                            onTogglePinRoutine = { edgeVm.toggleRoutinePinned(it, allRoutines) },
+                            onDeleteRoutine = { edgeVm.deleteRoutine(it) },
+                            onExportRoutine = { uri, r, pw -> edgeVm.exportRoutine(uri, r, pw) },
+                            onImportRoutine = { uri, pw -> edgeVm.importRoutine(uri, pw) },
+                            onCompleteKegel = { name, dur, reps -> edgeVm.logKegelRoutine(name, dur, reps) },
+                            onStartChallenge = { t, d, days, sess, odds, pin -> edgeVm.startChallenge(t, d, days, sess, odds, pin) },
+                            onEndChallengeWithPin = { ch, pin, cb -> edgeVm.endChallengeEarly(ch, pin, cb) }
+                        )
+                        PulseTab.INSIGHTS -> InsightsScreen(
+                            dailyRollups = dailyRollups,
+                            weeklyRollups = weeklyRollups,
+                            histogramBins = histogramBins,
+                            techniqueStats = techniqueStats,
+                            coachModel = coachModel,
+                            programs = programs,
+                            completedSessions = completedSessions,
+                            isEdgeModeHidden = settings.isEdgeModeHidden
+                        )
+                        PulseTab.SETTINGS -> {
+                            val snap = config ?: return@Box
+                            val audit = remember(settings, snap) { vaultVm.runLiveSecurityAudit(activity) }
+                            SettingsAndSecurityScreen(
+                                config = snap,
+                                featureSettings = settings,
+                                activeChallenge = activeChallenge,
+                                auditReport = audit,
+                                isBusy = isBusy,
+                                onUpdateTheme = { p, a -> vaultVm.updateTheme(p, a) },
+                                onSwitchAlias = { vaultVm.switchLauncherAlias(it) },
+                                onUpdateFeatureSettings = { vaultVm.updateFeatureSettings(it) },
+                                onConfigureStrictMode = { en, pw, wipe ->
+                                    vaultVm.configureStrictMode(activity, en, pw?.toCharArray(), wipe)
+                                },
+                                onEndChallengeEscapeHatch = { edgeVm.forceEndChallengeFromSettings(it) },
+                                onExportArchive = { uri, pw -> vaultVm.exportArchive(uri, pw.toCharArray()) },
+                                onImportArchive = { uri, pw -> vaultVm.importArchive(uri, pw.toCharArray()) },
+                                onLockNow = { vaultVm.lockVaultNow() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showComposer) {
+        EntryComposerDialog(
+            initialDetails = editingEntry,
+            allTags = tags,
+            photoVault = vaultVm.photoVault,
+            onCreateCustomTag = { name -> vaultVm.repository.createCustomTag(name) },
+            onSave = { entry, tagIds, newPhotos, removedPhotos ->
+                showComposer = false
+                editingEntry = null
+                scope.launch {
+                    vaultVm.repository.saveEntryWithTagsAndPhotos(entry, tagIds, newPhotos, removedPhotos)
+                }
+            },
+            onDismiss = {
+                showComposer = false
+                editingEntry = null
+            }
+        )
+    }
+
+    val currentViewing = viewingEntry
+    if (currentViewing != null) {
+        EntryDetailDialog(
+            details = currentViewing,
+            photoVault = vaultVm.photoVault,
+            onEdit = {
+                viewingEntry = null
+                editingEntry = currentViewing
+                showComposer = true
+            },
+            onDelete = {
+                viewingEntry = null
+                scope.launch {
+                    vaultVm.repository.deleteEntryAndCryptoShredPhotos(currentViewing.entry.id)
+                }
+            },
+            onDismiss = { viewingEntry = null }
+        )
+    }
+}
+
+@Composable
+private fun TabIcon(tab: PulseTab) {
+    val icon = when (tab) {
+        PulseTab.OVERVIEW -> Icons.Default.Home
+        PulseTab.HISTORY -> Icons.Default.DateRange
+        PulseTab.EDGE -> Icons.Default.PlayArrow
+        PulseTab.INSIGHTS -> Icons.Default.Star
+        PulseTab.SETTINGS -> Icons.Default.Settings
+    }
+    Icon(icon, contentDescription = tab.label)
+}

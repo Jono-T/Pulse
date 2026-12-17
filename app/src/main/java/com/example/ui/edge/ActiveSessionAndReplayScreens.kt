@@ -1,0 +1,645 @@
+package com.example.ui.edge
+
+import android.app.Activity
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.EdgeEventEntity
+import com.example.data.EdgeSessionEntity
+import com.example.engine.FinishOutcome
+import com.example.engine.SessionLiveState
+import com.example.engine.SessionPhase
+import com.example.media.AmbientSoundType
+import java.util.Locale
+import kotlin.math.sin
+
+@Composable
+fun ActiveSessionScreen(
+    state: SessionLiveState,
+    elapsedSec: Long,
+    phaseRemSec: Long,
+    isBlackout: Boolean,
+    isLowLight: Boolean,
+    headphonesConnected: Boolean,
+    speakerOverride: Boolean,
+    audioCuesEnabled: Boolean,
+    ambientSound: AmbientSoundType,
+    awaitingPostSave: Boolean,
+    completedSessions: List<EdgeSessionEntity>,
+    replayEvents: List<EdgeEventEntity>,
+    compareEvents: List<EdgeEventEntity>,
+    onTapEdge: () -> Unit,
+    onTapCloseCall: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onArousalChange: (Int) -> Unit,
+    onLostControl: () -> Unit,
+    onStop: () -> Unit,
+    onDismissBreakNudge: () -> Unit,
+    onToggleBlackout: () -> Unit,
+    onToggleLowLight: () -> Unit,
+    onSetAmbient: (AmbientSoundType) -> Unit,
+    onToggleAudioCues: (Boolean) -> Unit,
+    onToggleSpeakerOverride: (Boolean) -> Unit,
+    onSaveCompleted: (focus: Int, distraction: Int, technique: String, notes: String) -> Unit,
+    onDiscardCompleted: () -> Unit,
+    onSelectCompareSession: (String?) -> Unit,
+    onCloseFinished: () -> Unit
+) {
+    val view = LocalView.current
+    val activity = LocalContext.current as? Activity
+
+    // Keep screen on without needing a Foreground Service or notification
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
+
+    // Dim OLED brightness to 0.01f in Blackout Mode and restore on exit
+    DisposableEffect(isBlackout) {
+        val window = activity?.window
+        val prevBrightness = window?.attributes?.screenBrightness ?: -1f
+        if (window != null && isBlackout) {
+            window.attributes = window.attributes.apply { screenBrightness = 0.01f }
+        }
+        onDispose {
+            if (window != null && isBlackout) {
+                window.attributes = window.attributes.apply { screenBrightness = prevBrightness }
+            }
+        }
+    }
+
+    if (state.phase == SessionPhase.COMPLETE) {
+        PostSessionReviewScreen(
+            state = state,
+            awaitingSave = awaitingPostSave,
+            completedSessions = completedSessions,
+            replayEvents = replayEvents,
+            compareEvents = compareEvents,
+            onSave = onSaveCompleted,
+            onDiscard = onDiscardCompleted,
+            onSelectCompare = onSelectCompareSession,
+            onClose = onCloseFinished
+        )
+        return
+    }
+
+    val bgColor = when {
+        isBlackout -> Color(0xFF000000)
+        isLowLight -> Color(0xFF05070A)
+        else -> MaterialTheme.colorScheme.background
+    }
+    val fgColor = when {
+        isBlackout -> Color(0xFF4B5563)
+        isLowLight -> Color(0xFFA3B1C2)
+        else -> MaterialTheme.colorScheme.onBackground
+    }
+    val accentColor = if (isBlackout) Color(0xFF1F3A37) else MaterialTheme.colorScheme.primary
+
+    // Halt all Compose animations in Blackout mode for OLED battery discipline
+    val pulseScale = if (isBlackout || state.phase == SessionPhase.PAUSED) {
+        remember { mutableFloatStateOf(0.85f) }
+    } else {
+        val transition = rememberInfiniteTransition(label = "pulse_ring")
+        val durationMs = (60_000 / state.currentBpm.coerceIn(35, 150)).coerceIn(350, 1800)
+        transition.animateFloat(
+            initialValue = 0.72f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(durationMs), RepeatMode.Reverse),
+            label = "ring_anim"
+        )
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = bgColor,
+        contentColor = fgColor
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top bar: Mode, OLED Blackout, Audio/Headphone indicator, Always-visible Stop button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "${state.mode.label} • ${state.phase.displayName}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = accentColor
+                    )
+                    Text(
+                        if (headphonesConnected) "Headphones active"
+                        else if (speakerOverride) "Speaker override (this session only)"
+                        else "Haptics only (no headphones)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fgColor.copy(alpha = 0.7f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onToggleBlackout, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(if (isBlackout) "Wake" else "Blackout")
+                    }
+                    Button(
+                        onClick = onStop,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("stop_session_button")
+                    ) {
+                        Text("Stop")
+                    }
+                }
+            }
+
+            if (state.breakNudgeMessage != null && !isBlackout) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(state.breakNudgeMessage, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        IconButton(onClick = onDismissBreakNudge) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss break prompt")
+                        }
+                    }
+                }
+            }
+
+            if (state.currentCardTitle != null && !isBlackout) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(state.currentCardTitle, style = MaterialTheme.typography.titleMedium, color = accentColor)
+                        Text(state.currentCardInstruction ?: "", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+
+            // Full-screen one-handed gesture zone with isolated timer + drawWithCache Canvas
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pointerInput(state.phase) {
+                        detectTapGestures(
+                            onTap = { onTapEdge() },
+                            onLongPress = { onPause() },
+                            onDoubleTap = { onResume() }
+                        )
+                    }
+                    .testTag("session_gesture_zone"),
+                contentAlignment = Alignment.Center
+            ) {
+                // Draw-phase Canvas (drawWithCache + Path reuse, zero per-frame allocations)
+                Box(
+                    modifier = Modifier
+                        .size(240.dp)
+                        .drawWithCache {
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            val maxRadius = size.minDimension / 2f - 10f
+                            onDrawBehind {
+                                val r = maxRadius * pulseScale.value
+                                drawCircle(
+                                    color = accentColor.copy(alpha = if (isBlackout) 0.25f else 0.14f),
+                                    radius = r,
+                                    center = center
+                                )
+                                drawCircle(
+                                    color = accentColor.copy(alpha = if (isBlackout) 0.45f else 0.75f),
+                                    radius = r,
+                                    center = center,
+                                    style = Stroke(width = 4.dp.toPx())
+                                )
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IsolatedTimerDisplay(elapsedSec = elapsedSec, phaseRemSec = phaseRemSec, fgColor = fgColor)
+                        if (state.phase == SessionPhase.BREATHE && !isBlackout) {
+                            val cycle = (elapsedSec % 10L)
+                            val breathCue = if (cycle < 4L) "Inhale (4s)" else "Exhale (6s)"
+                            Text(breathCue, style = MaterialTheme.typography.titleMedium, color = accentColor)
+                        } else if (state.phase == SessionPhase.SQUEEZE) {
+                            Text("Apply gentle steady pressure", style = MaterialTheme.typography.labelLarge, color = accentColor)
+                        } else if (state.isAwaitingArousalGate) {
+                            Text(
+                                "Drop arousal <= 3 to resume",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        } else if (!isBlackout) {
+                            Text(
+                                "Tap = Edge • Hold = Pause • 2x Tap = Resume",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fgColor.copy(alpha = 0.65f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isBlackout) {
+                // Live Arousal Sparkline via drawWithCache + reused Path
+                if (state.arousalTrace.size >= 2) {
+                    ArousalSparkline(
+                        trace = state.arousalTrace,
+                        lineColor = accentColor,
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    )
+                }
+
+                // Counts & Arousal Slider
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Edges: ${state.edgeCount}", style = MaterialTheme.typography.titleMedium)
+                    Text("Close Calls: ${state.closeCallCount}", style = MaterialTheme.typography.titleMedium)
+                    if (state.finishOddsPercent >= 0) {
+                        Text(
+                            if (state.oddsHidden) "Odds: Hidden" else "Odds: ${state.finishOddsPercent}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
+
+                Column {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Arousal Level", style = MaterialTheme.typography.bodyMedium)
+                        Text("${state.currentArousal} / 10", style = MaterialTheme.typography.labelLarge, color = accentColor)
+                    }
+                    Slider(
+                        value = state.currentArousal.toFloat(),
+                        onValueChange = { onArousalChange(it.toInt()) },
+                        valueRange = 0f..10f,
+                        steps = 9
+                    )
+                }
+
+                // Primary action buttons
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onTapEdge,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edge_button")
+                    ) { Text("Edge") }
+                    OutlinedButton(
+                        onClick = onTapCloseCall,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("close_call_button")
+                    ) { Text("Close Call") }
+                    OutlinedButton(
+                        onClick = { if (state.phase == SessionPhase.PAUSED) onResume() else onPause() },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text(if (state.phase == SessionPhase.PAUSED) "Resume" else "Pause") }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Lost Control")
+                    }
+                    FilterChip(
+                        selected = isLowLight,
+                        onClick = onToggleLowLight,
+                        label = { Text("Low-Light") }
+                    )
+                    FilterChip(
+                        selected = audioCuesEnabled,
+                        onClick = { onToggleAudioCues(!audioCuesEnabled) },
+                        label = { Text("Voice Cues") }
+                    )
+                    if (!headphonesConnected) {
+                        FilterChip(
+                            selected = speakerOverride,
+                            onClick = { onToggleSpeakerOverride(!speakerOverride) },
+                            label = { Text("Speaker Override") }
+                        )
+                    }
+                    AmbientSoundType.entries.forEach { amb ->
+                        FilterChip(
+                            selected = ambientSound == amb,
+                            onClick = { onSetAmbient(amb) },
+                            label = { Text(amb.label) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IsolatedTimerDisplay(elapsedSec: Long, phaseRemSec: Long, fgColor: Color) {
+    val mainText = remember(elapsedSec) { formatMmSs(elapsedSec) }
+    Text(
+        text = mainText,
+        style = MaterialTheme.typography.displayLarge,
+        color = fgColor,
+        fontWeight = FontWeight.Bold
+    )
+    if (phaseRemSec > 0L) {
+        Text(
+            text = "Phase ${formatMmSs(phaseRemSec)}",
+            style = MaterialTheme.typography.labelLarge,
+            color = fgColor.copy(alpha = 0.78f)
+        )
+    }
+}
+
+@Composable
+private fun ArousalSparkline(
+    trace: List<Pair<Long, Int>>,
+    lineColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val path = Path()
+            onDrawBehind {
+                if (trace.size < 2) return@onDrawBehind
+                path.reset()
+                val minT = trace.first().first.toFloat()
+                val maxT = trace.last().first.coerceAtLeast(trace.first().first + 1L).toFloat()
+                val span = (maxT - minT).coerceAtLeast(1f)
+                trace.forEachIndexed { idx, (t, a) ->
+                    val x = ((t - minT) / span) * size.width
+                    val y = size.height - ((a / 10f) * (size.height - 8f)) - 4f
+                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, color = lineColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+            }
+        }
+    )
+}
+
+@Composable
+private fun PostSessionReviewScreen(
+    state: SessionLiveState,
+    awaitingSave: Boolean,
+    completedSessions: List<EdgeSessionEntity>,
+    replayEvents: List<EdgeEventEntity>,
+    compareEvents: List<EdgeEventEntity>,
+    onSave: (focus: Int, distraction: Int, technique: String, notes: String) -> Unit,
+    onDiscard: () -> Unit,
+    onSelectCompare: (String?) -> Unit,
+    onClose: () -> Unit
+) {
+    var focus by remember { mutableIntStateOf(4) }
+    var distraction by remember { mutableIntStateOf(2) }
+    var technique by remember { mutableStateOf(state.protocolType?.label ?: state.tempoPattern.label) }
+    var notes by remember { mutableStateOf("") }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var compareId by remember { mutableStateOf<String?>(null) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Session Summary", style = MaterialTheme.typography.headlineMedium)
+
+            // Finish Decision Card
+            val outcome = state.finishOutcome ?: FinishOutcome.NOT_USED
+            if (outcome != FinishOutcome.NOT_USED) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (outcome == FinishOutcome.ALLOWED) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Finish Decision: ${outcome.label}", style = MaterialTheme.typography.titleLarge)
+                        if (state.finishOddsPercent >= 0) {
+                            Text("Locked odds at start: ${state.finishOddsPercent}%", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+
+            // Control Score & Metrics
+            val summary = state.summary
+            if (summary != null) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Card(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("${summary.controlScore}/100", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
+                            Text("Control Score", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Card(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("${summary.edgeCount} / ${summary.closeCallCount}", style = MaterialTheme.typography.displayMedium)
+                            Text("Edges / Close Calls", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+
+            // Adaptive Coach Takeaway
+            if (state.coachTakeaway != null) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Adaptive Coach Takeaway", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(state.coachTakeaway, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+
+            // Guardrail Note
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Text(
+                    stringResource(R.string.pelvic_discomfort_note),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+
+            if (awaitingSave) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Quick-Tag Session", style = MaterialTheme.typography.titleMedium)
+                        Text("Focus: $focus / 5", style = MaterialTheme.typography.bodyMedium)
+                        Slider(value = focus.toFloat(), onValueChange = { focus = it.toInt() }, valueRange = 1f..5f, steps = 3)
+                        Text("Distraction: $distraction / 5", style = MaterialTheme.typography.bodyMedium)
+                        Slider(value = distraction.toFloat(), onValueChange = { distraction = it.toInt() }, valueRange = 1f..5f, steps = 3)
+                        OutlinedTextField(
+                            value = technique,
+                            onValueChange = { technique = it },
+                            label = { Text("Technique Tag") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = notes,
+                            onValueChange = { notes = it },
+                            label = { Text("Optional encrypted note") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = { onSave(focus, distraction, technique, notes) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_session_button")
+                            ) { Text("Save Encrypted Log") }
+                            OutlinedButton(
+                                onClick = { confirmDiscard = true },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Discard") }
+                        }
+                        if (confirmDiscard) {
+                            TextButton(onClick = onDiscard) {
+                                Text("Confirm Discard Session Data", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Session Replay & Overlay Comparison
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Session Replay & Overlay Compare", style = MaterialTheme.typography.titleMedium)
+                        val eventsForChart = if (replayEvents.isNotEmpty()) replayEvents else state.events.map {
+                            EdgeEventEntity(sessionId = state.sessionId, type = it.type, elapsedMillis = it.elapsedMillis, arousalLevel = it.arousalLevel, payload = it.payload)
+                        }
+                        ReplayTimelineChart(
+                            primaryEvents = eventsForChart,
+                            compareEvents = compareEvents,
+                            primaryColor = MaterialTheme.colorScheme.primary,
+                            compareColor = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.fillMaxWidth().height(120.dp)
+                        )
+                        val others = completedSessions.filter { it.id != state.sessionId }.take(5)
+                        if (others.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = compareId == null,
+                                    onClick = { compareId = null; onSelectCompare(null) },
+                                    label = { Text("No Overlay") }
+                                )
+                                others.forEach { other ->
+                                    FilterChip(
+                                        selected = compareId == other.id,
+                                        onClick = { compareId = other.id; onSelectCompare(other.id) },
+                                        label = { Text("Score ${other.controlScore} (${other.edgeCount}e)") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Button(
+                    onClick = onClose,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                ) { Text("Done") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplayTimelineChart(
+    primaryEvents: List<EdgeEventEntity>,
+    compareEvents: List<EdgeEventEntity>,
+    primaryColor: Color,
+    compareColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val primaryPath = Path()
+            val comparePath = Path()
+            onDrawBehind {
+                val maxTime = maxOf(
+                    primaryEvents.maxOfOrNull { it.elapsedMillis } ?: 1L,
+                    compareEvents.maxOfOrNull { it.elapsedMillis } ?: 1L
+                ).coerceAtLeast(1L).toFloat()
+
+                fun drawCurve(evts: List<EdgeEventEntity>, path: Path, color: Color, drawMarkers: Boolean) {
+                    val samples = evts.filter { it.arousalLevel != null }
+                    path.reset()
+                    samples.forEachIndexed { idx, ev ->
+                        val x = (ev.elapsedMillis / maxTime) * size.width
+                        val y = size.height - ((ev.arousalLevel!! / 10f) * (size.height - 16f)) - 8f
+                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    if (samples.size >= 2) {
+                        drawPath(path, color = color, style = Stroke(width = 2.5.dp.toPx()))
+                    }
+                    if (drawMarkers) {
+                        evts.forEach { ev ->
+                            val x = (ev.elapsedMillis / maxTime) * size.width
+                            when (ev.type) {
+                                "EDGE" -> drawCircle(color = Color(0xFFF59E0B), radius = 5.dp.toPx(), center = Offset(x, 12f))
+                                "CLOSE_CALL" -> drawCircle(color = Color(0xFF34D399), radius = 4.dp.toPx(), center = Offset(x, 24f))
+                                "LOST_CONTROL" -> drawCircle(color = Color(0xFFEF4444), radius = 5.dp.toPx(), center = Offset(x, 12f))
+                            }
+                        }
+                    }
+                }
+                if (compareEvents.isNotEmpty()) drawCurve(compareEvents, comparePath, compareColor.copy(alpha = 0.65f), false)
+                drawCurve(primaryEvents, primaryPath, primaryColor, true)
+            }
+        }
+    )
+}
+
+private fun formatMmSs(totalSec: Long): String {
+    val m = totalSec / 60L
+    val s = totalSec % 60L
+    return String.format(Locale.US, "%02d:%02d", m, s)
+}

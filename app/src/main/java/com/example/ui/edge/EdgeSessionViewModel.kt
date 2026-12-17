@@ -1,0 +1,615 @@
+package com.example.ui.edge
+
+import android.app.Application
+import android.net.Uri
+import android.view.KeyEvent
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.PulseApp
+import com.example.data.*
+import com.example.engine.*
+import com.example.media.AmbientSoundType
+import com.example.media.CueController
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.UUID
+
+class EdgeSessionViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as PulseApp
+    private val repository = app.repository
+    private val archiveService = com.example.archive.PulseVaultArchiveService(app, repository, app.photoVaultManager)
+    val cueController = CueController(app)
+
+    private var engine = SessionEngine()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val _sessionState = MutableStateFlow(SessionLiveState())
+    val sessionState: StateFlow<SessionLiveState> = _sessionState.asStateFlow()
+
+    // Isolated 1-second timer state so fast clock ticks don't recompose complex panels
+    private val _visibleElapsedSec = MutableStateFlow(0L)
+    val visibleElapsedSec: StateFlow<Long> = _visibleElapsedSec.asStateFlow()
+
+    private val _visiblePhaseRemSec = MutableStateFlow(0L)
+    val visiblePhaseRemSec: StateFlow<Long> = _visiblePhaseRemSec.asStateFlow()
+
+    private val _isSessionScreenOpen = MutableStateFlow(false)
+    val isSessionScreenOpen: StateFlow<Boolean> = _isSessionScreenOpen.asStateFlow()
+
+    private val _isBlackoutMode = MutableStateFlow(false)
+    val isBlackoutMode: StateFlow<Boolean> = _isBlackoutMode.asStateFlow()
+
+    private val _isLowLightMode = MutableStateFlow(false)
+    val isLowLightMode: StateFlow<Boolean> = _isLowLightMode.asStateFlow()
+
+    private val _ambientSound = MutableStateFlow(AmbientSoundType.NONE)
+    val ambientSound: StateFlow<AmbientSoundType> = _ambientSound.asStateFlow()
+
+    private val _audioCuesEnabled = MutableStateFlow(true)
+    val audioCuesEnabled: StateFlow<Boolean> = _audioCuesEnabled.asStateFlow()
+
+    private val _speakerOverride = MutableStateFlow(false)
+    val speakerOverride: StateFlow<Boolean> = _speakerOverride.asStateFlow()
+
+    private val _postSessionAwaitingSave = MutableStateFlow(false)
+    val postSessionAwaitingSave: StateFlow<Boolean> = _postSessionAwaitingSave.asStateFlow()
+
+    private val _replayEvents = MutableStateFlow<List<EdgeEventEntity>>(emptyList())
+    val replayEvents: StateFlow<List<EdgeEventEntity>> = _replayEvents.asStateFlow()
+
+    private val _compareEvents = MutableStateFlow<List<EdgeEventEntity>>(emptyList())
+    val compareEvents: StateFlow<List<EdgeEventEntity>> = _compareEvents.asStateFlow()
+
+    private val _edgeActionMessage = MutableStateFlow<String?>(null)
+    val edgeActionMessage: StateFlow<String?> = _edgeActionMessage.asStateFlow()
+
+    private var activeProgramId: String? = null
+    private var activeRoutineId: String? = null
+    private var sessionStartedWallMillis: Long = 0L
+    private var lastPhaseObserved: SessionPhase = SessionPhase.IDLE
+    private var engineLoopJob: Job? = null
+    private var timerLoopJob: Job? = null
+    private var checkpointLoopJob: Job? = null
+
+    init {
+        app.keySession.registerPreLockCallback {
+            flushAndPauseOnLockSync()
+        }
+    }
+
+    fun startFreeSession(odds: Int, oddsHidden: Boolean, settings: VaultFeatureSettingsEntity) {
+        viewModelScope.launch {
+            val coach = repository.getCoachSnapshot()
+            prepareAudioAndDisplay(settings)
+            activeProgramId = null
+            activeRoutineId = null
+            sessionStartedWallMillis = System.currentTimeMillis()
+            val st = engine.startFreeSession(odds, oddsHidden, settings.maxSessionMinutes, coach)
+            onSessionStarted(st, HapticStyle.STANDARD)
+        }
+    }
+
+    fun startGuidedOrProtocol(
+        preset: DifficultyPreset,
+        tempo: TempoPattern,
+        rounds: Int,
+        odds: Int,
+        oddsHidden: Boolean,
+        protocol: ProtocolType?,
+        programId: String?,
+        settings: VaultFeatureSettingsEntity
+    ) {
+        viewModelScope.launch {
+            val coach = repository.getCoachSnapshot()
+            prepareAudioAndDisplay(settings)
+            activeProgramId = programId
+            activeRoutineId = null
+            sessionStartedWallMillis = System.currentTimeMillis()
+            val st = engine.startGuidedSession(preset, tempo, rounds, odds, oddsHidden, settings.maxSessionMinutes, coach, protocol, programId)
+            onSessionStarted(st, HapticStyle.STANDARD)
+        }
+    }
+
+    fun startDeckSession(cards: List<ChallengeCardEntity>, odds: Int, oddsHidden: Boolean, settings: VaultFeatureSettingsEntity) {
+        val enabled = cards.filter { it.isEnabled }.map { it.title to it.instructionText }
+        if (enabled.isEmpty()) {
+            _edgeActionMessage.value = "Enable at least one Challenge Card first."
+            return
+        }
+        viewModelScope.launch {
+            val coach = repository.getCoachSnapshot()
+            prepareAudioAndDisplay(settings)
+            activeProgramId = null
+            activeRoutineId = null
+            sessionStartedWallMillis = System.currentTimeMillis()
+            val st = engine.startDeckSession(enabled, odds, oddsHidden, settings.maxSessionMinutes, coach)
+            onSessionStarted(st, HapticStyle.STANDARD)
+        }
+    }
+
+    fun startRoutineSession(
+        template: RoutineTemplateEntity,
+        cards: List<ChallengeCardEntity>,
+        odds: Int,
+        oddsHidden: Boolean,
+        isPartnerMode: Boolean,
+        settings: VaultFeatureSettingsEntity
+    ) {
+        val blocks = runCatching { json.decodeFromString<List<RoutineBlock>>(template.blocksJson) }.getOrNull()
+        if (blocks.isNullOrEmpty()) {
+            _edgeActionMessage.value = "Routine has no blocks."
+            return
+        }
+        viewModelScope.launch {
+            val coach = repository.getCoachSnapshot()
+            prepareAudioAndDisplay(settings)
+            activeProgramId = null
+            activeRoutineId = template.id
+            sessionStartedWallMillis = System.currentTimeMillis()
+            val st = engine.startCustomRoutine(
+                routineId = template.id,
+                blocks = blocks,
+                cards = cards.filter { it.isEnabled }.map { it.title to it.instructionText },
+                finishOddsPercent = odds,
+                oddsHidden = oddsHidden,
+                maxMinutes = settings.maxSessionMinutes,
+                coach = coach,
+                isPartnerMode = isPartnerMode
+            )
+            onSessionStarted(st, HapticStyle.STANDARD)
+        }
+    }
+
+    fun resumeCheckpointedSession(cp: SessionCheckpoint, settings: VaultFeatureSettingsEntity) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            val pastEvents = db.edgeDao().getEventsForSession(cp.sessionId).map {
+                LoggedEdgeEvent(it.type, it.elapsedMillis, it.arousalLevel, it.payload)
+            }
+            val coach = repository.getCoachSnapshot()
+            prepareAudioAndDisplay(settings)
+            activeProgramId = cp.programLevelId
+            activeRoutineId = cp.routineTemplateId
+            sessionStartedWallMillis = cp.startedAtWallMillis
+            val st = engine.restoreFromCheckpoint(cp, pastEvents, coach)
+            onSessionStarted(st, HapticStyle.STANDARD)
+        }
+    }
+
+    private fun prepareAudioAndDisplay(settings: VaultFeatureSettingsEntity) {
+        _isBlackoutMode.value = settings.blackoutByDefault
+        _isLowLightMode.value = true
+        _speakerOverride.value = false
+        cueController.setSpeakerOverrideForCurrentSession(false)
+        cueController.startObservingAudioDevices()
+        _postSessionAwaitingSave.value = false
+    }
+
+    private fun onSessionStarted(st: SessionLiveState, hapticStyle: HapticStyle) {
+        _sessionState.value = st
+        _visibleElapsedSec.value = st.totalActiveMillis / 1000L
+        _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
+        _isSessionScreenOpen.value = true
+        lastPhaseObserved = st.phase
+        cueController.triggerPhaseCue(st.phase, hapticStyle, _audioCuesEnabled.value)
+        startLoops(hapticStyle)
+    }
+
+    private fun startLoops(hapticStyle: HapticStyle) {
+        engineLoopJob?.cancel()
+        timerLoopJob?.cancel()
+        checkpointLoopJob?.cancel()
+
+        // Event-driven boundary coroutine (sleeps until exact next phase/approach/nudge boundary)
+        engineLoopJob = viewModelScope.launch {
+            while (isActive) {
+                val st = engine.advanceTime()
+                syncStateAndCues(st, hapticStyle)
+                if (st.phase == SessionPhase.COMPLETE) {
+                    onReachedComplete()
+                    break
+                }
+                val nextDelay = engine.nextBoundaryDelayMillis()
+                if (nextDelay == Long.MAX_VALUE) {
+                    delay(1000L)
+                } else {
+                    delay(nextDelay.coerceAtMost(15_000L))
+                }
+            }
+        }
+
+        // Isolated 1-second display counter
+        timerLoopJob = viewModelScope.launch {
+            while (isActive) {
+                val st = engine.advanceTime()
+                _visibleElapsedSec.value = st.totalActiveMillis / 1000L
+                _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
+                if (st.phase != lastPhaseObserved) {
+                    syncStateAndCues(st, hapticStyle)
+                }
+                if (st.phase == SessionPhase.COMPLETE) {
+                    onReachedComplete()
+                    break
+                }
+                delay(1000L)
+            }
+        }
+
+        // Batched SQLCipher checkpoint every 4s
+        checkpointLoopJob = viewModelScope.launch {
+            while (isActive) {
+                delay(4000L)
+                if (app.keySession.isUnlocked && _sessionState.value.phase != SessionPhase.COMPLETE) {
+                    val events = engine.drainPendingEvents()
+                    runCatching { repository.flushCheckpointAndEvents(engine.toCheckpoint(), events) }
+                }
+            }
+        }
+
+        cueController.startTempoHaptics(
+            bpmProvider = {
+                val s = _sessionState.value
+                if (s.phase == SessionPhase.BUILD) s.currentBpm else 0
+            },
+            isActiveProvider = {
+                _isSessionScreenOpen.value && _sessionState.value.phase != SessionPhase.COMPLETE
+            },
+            style = hapticStyle
+        )
+    }
+
+    private fun syncStateAndCues(st: SessionLiveState, style: HapticStyle) {
+        val prevApproach = _sessionState.value.approachWarningTriggered
+        _sessionState.value = st
+        if (st.phase != lastPhaseObserved) {
+            lastPhaseObserved = st.phase
+            if (st.phase != SessionPhase.COMPLETE && st.phase != SessionPhase.IDLE) {
+                cueController.triggerPhaseCue(st.phase, style, _audioCuesEnabled.value)
+            }
+        }
+        if (!prevApproach && st.approachWarningTriggered) {
+            cueController.triggerApproachCue(_audioCuesEnabled.value)
+        }
+    }
+
+    fun onEdgeTap() {
+        val st = engine.recordEdge()
+        _sessionState.value = st
+        cueController.triggerEdgeTapCue(_audioCuesEnabled.value)
+    }
+
+    fun onCloseCallTap() {
+        val st = engine.recordCloseCall()
+        _sessionState.value = st
+        cueController.triggerPhaseCue(SessionPhase.REST, HapticStyle.SUBTLE, _audioCuesEnabled.value)
+    }
+
+    fun onPauseTap() {
+        val st = engine.pauseSession()
+        _sessionState.value = st
+        cueController.stopAmbient()
+    }
+
+    fun onResumeTap() {
+        val st = engine.resumeSession()
+        _sessionState.value = st
+        if (st.phase != SessionPhase.PAUSED && _ambientSound.value != AmbientSoundType.NONE) {
+            cueController.startAmbient(_ambientSound.value)
+        }
+    }
+
+    fun onArousalSliderChange(level: Int) {
+        _sessionState.value = engine.updateArousal(level)
+    }
+
+    fun onLostControlTap() {
+        val st = engine.recordLostControl()
+        _sessionState.value = st
+        onReachedComplete()
+    }
+
+    fun onStopSessionTap() {
+        val st = engine.stopAndEvaluateDecision()
+        _sessionState.value = st
+        onReachedComplete()
+    }
+
+    fun onDismissBreakNudge() {
+        engine.dismissBreakNudge()
+        _sessionState.value = engine.currentState
+    }
+
+    private fun onReachedComplete() {
+        if (_postSessionAwaitingSave.value) return
+        engineLoopJob?.cancel()
+        timerLoopJob?.cancel()
+        checkpointLoopJob?.cancel()
+        cueController.stopAllAndResetOverrides()
+        _speakerOverride.value = false
+        _ambientSound.value = AmbientSoundType.NONE
+        _postSessionAwaitingSave.value = true
+    }
+
+    fun saveCompletedSession(
+        focusScore: Int,
+        distractionLevel: Int,
+        techniqueLabel: String,
+        notes: String
+    ) {
+        val st = _sessionState.value
+        viewModelScope.launch {
+            repository.finalizeEdgeSession(
+                liveState = st,
+                remainingEvents = engine.drainPendingEvents(),
+                startedAtWallMillis = sessionStartedWallMillis,
+                programLevelId = activeProgramId,
+                routineTemplateId = activeRoutineId,
+                focusScore = focusScore,
+                distractionLevel = distractionLevel,
+                techniqueLabel = techniqueLabel,
+                notes = notes
+            )
+            loadReplayEvents(st.sessionId)
+            _postSessionAwaitingSave.value = false
+        }
+    }
+
+    fun discardCompletedSession() {
+        val sid = _sessionState.value.sessionId
+        engine.drainPendingEvents()
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            db.edgeDao().deleteEventsForSession(sid)
+            db.edgeDao().deleteSession(sid)
+        }
+        closeSessionScreen()
+    }
+
+    fun closeSessionScreen() {
+        engineLoopJob?.cancel()
+        timerLoopJob?.cancel()
+        checkpointLoopJob?.cancel()
+        cueController.stopAllAndResetOverrides()
+        _isSessionScreenOpen.value = false
+        _postSessionAwaitingSave.value = false
+        _isBlackoutMode.value = false
+    }
+
+    fun toggleBlackoutMode() {
+        _isBlackoutMode.value = !_isBlackoutMode.value
+    }
+
+    fun toggleLowLightMode() {
+        _isLowLightMode.value = !_isLowLightMode.value
+    }
+
+    fun setAmbientSound(type: AmbientSoundType) {
+        _ambientSound.value = type
+        if (type == AmbientSoundType.NONE) cueController.stopAmbient()
+        else cueController.startAmbient(type)
+    }
+
+    fun setAudioCuesEnabled(enabled: Boolean) {
+        _audioCuesEnabled.value = enabled
+    }
+
+    fun setSpeakerOverride(enabled: Boolean) {
+        _speakerOverride.value = enabled
+        cueController.setSpeakerOverrideForCurrentSession(enabled)
+        if (enabled && _ambientSound.value != AmbientSoundType.NONE) {
+            cueController.startAmbient(_ambientSound.value)
+        } else if (!enabled && !cueController.headphonesConnected.value) {
+            cueController.stopAmbient()
+        }
+    }
+
+    fun handleHardwareKeyDown(keyCode: Int, enableVolumeKeys: Boolean): Boolean {
+        if (!enableVolumeKeys || !_isSessionScreenOpen.value) return false
+        val st = _sessionState.value
+        if (st.phase == SessionPhase.COMPLETE || st.phase == SessionPhase.IDLE) return false
+        return when (keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> {
+                onEdgeTap()
+                true
+            }
+            KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                if (st.phase == SessionPhase.PAUSED) onResumeTap() else onPauseTap()
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun loadReplayEvents(sessionId: String) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            _replayEvents.value = db.edgeDao().getEventsForSession(sessionId)
+        }
+    }
+
+    fun loadCompareEvents(sessionId: String?) {
+        if (sessionId == null) {
+            _compareEvents.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            _compareEvents.value = db.edgeDao().getEventsForSession(sessionId)
+        }
+    }
+
+    fun saveCustomCard(title: String, instruction: String) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            db.edgeDao().upsertCard(
+                ChallengeCardEntity(
+                    id = "card_${UUID.randomUUID()}",
+                    title = title.trim(),
+                    instructionText = instruction.trim(),
+                    phaseSpecJson = "{}",
+                    isBuiltIn = false,
+                    isEnabled = true
+                )
+            )
+        }
+    }
+
+    fun toggleCardEnabled(card: ChallengeCardEntity) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            db.edgeDao().upsertCard(card.copy(isEnabled = !card.isEnabled))
+        }
+    }
+
+    fun resetPrograms() {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            db.edgeDao().upsertPrograms(SeedData.starterPrograms)
+            _edgeActionMessage.value = "Program progression reset to Level 1."
+        }
+    }
+
+    fun saveRoutineTemplate(name: String, description: String, blocks: List<RoutineBlock>, existingId: String? = null) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            val entity = RoutineTemplateEntity(
+                id = existingId ?: "rt_${UUID.randomUUID()}",
+                name = name.trim(),
+                description = description.trim(),
+                blocksJson = json.encodeToString(blocks),
+                isPinned = false,
+                isFavorite = false,
+                createdAt = System.currentTimeMillis()
+            )
+            db.edgeDao().upsertRoutine(entity)
+            _edgeActionMessage.value = "Saved routine \"${entity.name}\""
+        }
+    }
+
+    fun toggleRoutinePinned(routine: RoutineTemplateEntity, allRoutines: List<RoutineTemplateEntity>) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            if (!routine.isPinned && allRoutines.count { it.isPinned } >= 3) {
+                _edgeActionMessage.value = "You can pin up to 3 routines on Overview."
+                return@launch
+            }
+            db.edgeDao().upsertRoutine(routine.copy(isPinned = !routine.isPinned))
+        }
+    }
+
+    fun toggleRoutineFavorite(routine: RoutineTemplateEntity) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            db.edgeDao().upsertRoutine(routine.copy(isFavorite = !routine.isFavorite))
+        }
+    }
+
+    fun deleteRoutine(routine: RoutineTemplateEntity) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            db.edgeDao().deleteRoutine(routine.id)
+        }
+    }
+
+    fun exportRoutine(uri: Uri, routine: RoutineTemplateEntity, password: String?) {
+        viewModelScope.launch {
+            runCatching {
+                archiveService.exportRoutineToUri(uri, routine, password?.takeIf { it.isNotEmpty() }?.toCharArray())
+            }.onSuccess {
+                _edgeActionMessage.value = "Exported ${routine.name}.pulseroutine"
+            }.onFailure {
+                _edgeActionMessage.value = "Routine export failed: ${it.message}"
+            }
+        }
+    }
+
+    fun importRoutine(uri: Uri, password: String?) {
+        viewModelScope.launch {
+            runCatching {
+                archiveService.importRoutineFromUri(uri, password?.takeIf { it.isNotEmpty() }?.toCharArray())
+            }.onSuccess {
+                _edgeActionMessage.value = "Imported routine \"${it.name}\""
+            }.onFailure {
+                _edgeActionMessage.value = "Routine import failed: ${it.message}"
+            }
+        }
+    }
+
+    fun logKegelRoutine(routineName: String, durationSec: Int, reps: Int) {
+        viewModelScope.launch {
+            repository.recordKegelSession(routineName, durationSec, reps)
+            _edgeActionMessage.value = "Logged Kegel session ($reps reps)"
+        }
+    }
+
+    fun startChallenge(title: String, desc: String, days: Int, sessions: Int, odds: Int, partnerPin: String?) {
+        viewModelScope.launch {
+            repository.startMultiDayChallenge(
+                title = title,
+                description = desc,
+                targetDays = days,
+                targetSessions = sessions,
+                initialOdds = odds,
+                partnerPinChars = partnerPin?.takeIf { it.isNotBlank() }?.toCharArray()
+            )
+            _edgeActionMessage.value = "Started challenge: $title"
+        }
+    }
+
+    fun endChallengeEarly(challenge: ChallengeEntity, partnerPin: String?, onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            if (challenge.isPartnerControlled) {
+                if (partnerPin.isNullOrBlank()) {
+                    onResult(false, "Partner PIN required")
+                    return@launch
+                }
+                val ok = repository.verifyPartnerPin(challenge, partnerPin.toCharArray())
+                if (!ok) {
+                    onResult(false, "Incorrect Partner PIN")
+                    return@launch
+                }
+            }
+            val db = repository.ensureSeeded()
+            db.edgeDao().upsertChallenge(challenge.copy(status = "ENDED_EARLY"))
+            onResult(true, "Challenge marked as ended early.")
+        }
+    }
+
+    fun forceEndChallengeFromSettings(challenge: ChallengeEntity) {
+        viewModelScope.launch {
+            val db = repository.ensureSeeded()
+            db.edgeDao().upsertChallenge(challenge.copy(status = "ENDED_EARLY"))
+            _edgeActionMessage.value = "Challenge ended via escape hatch (no penalty)."
+        }
+    }
+
+    fun clearMessage() {
+        _edgeActionMessage.value = null
+    }
+
+    private fun flushAndPauseOnLockSync() {
+        engineLoopJob?.cancel()
+        timerLoopJob?.cancel()
+        checkpointLoopJob?.cancel()
+        cueController.stopAllAndResetOverrides()
+        _speakerOverride.value = false
+        _ambientSound.value = AmbientSoundType.NONE
+        val cur = _sessionState.value
+        if (_isSessionScreenOpen.value && cur.phase != SessionPhase.COMPLETE && cur.phase != SessionPhase.IDLE) {
+            val paused = engine.pauseSession()
+            _sessionState.value = paused
+            if (app.keySession.isUnlocked) {
+                runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(750L) {
+                        runCatching {
+                            repository.flushCheckpointAndEvents(engine.toCheckpoint(), engine.drainPendingEvents())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
