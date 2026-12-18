@@ -245,10 +245,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 )
-                CipherInitResult.KeyInvalidated, CipherInitResult.KeyMissing -> {
+                CipherInitResult.KeyInvalidated -> {
                     _keyInvalidated.value = true
                     _lockGateMode.value = LockGateMode.RECOVERY
-                    _lockError.value = "Your biometric enrollment changed, which invalidated the hardware key. Enter your Recovery Key."
+                    _lockError.value = "Your biometric enrollment changed (a fingerprint or face was added or removed), " +
+                        "which invalidated the hardware key. Enter your Recovery Key, or erase the vault and start over."
+                }
+                CipherInitResult.KeyMissing -> {
+                    // The vault settings exist but the Keystore key does not: app data was kept or
+                    // restored while the key was deleted (reinstall, data migration, or a failed setup).
+                    _keyInvalidated.value = true
+                    _lockGateMode.value = LockGateMode.RECOVERY
+                    _lockError.value = "This phone no longer has the hardware key for this vault (it can happen after " +
+                        "a reinstall or a data restore). Enter your Recovery Key, or erase the vault and start over."
                 }
                 CipherInitResult.NoDeviceLockEnrolled -> {
                     _keyInvalidated.value = true
@@ -307,7 +316,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Irreversible: destroys keys, database and photos. Only offered for unsupported legacy vaults. */
+    /**
+     * Irreversible: destroys keys, database and photos. Offered for unsupported legacy vaults and
+     * on the recovery screen when the hardware key is gone and the Recovery Key isn't available.
+     */
     fun resetVault() {
         viewModelScope.launch {
             lockVaultNow()
