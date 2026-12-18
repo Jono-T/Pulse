@@ -1,12 +1,30 @@
 # Pulse audio analysis file
 
 Sync to audio can import a transcript and/or pace plan for a track, and export what it made.
-Pick the track on the Train tab first, then use **Import analysis**. **Export** writes the same format.
+Pick the track on the Train tab first, then use **Import pacing**. **Export** writes the JSON format.
 
 Pulse reads:
 
+- **Pacing spreadsheet** (`.csv`), described below
 - **Pulse JSON** (below)
 - **Subtitles** (`.srt` or `.vtt`), used as the transcript
+
+## Pacing spreadsheet (CSV)
+
+Use one row per part of the track, with the columns `start, end, phase, intensity or bpm, note`.
+A header row is optional, and commas, semicolons or tabs all work as separators.
+
+```csv
+start,end,phase,intensity,note
+0:00,0:45,build,0.3,slow tease
+0:45,1:00,rest,0,told to stop
+1:00,1:30,build,120,faster
+1:30,1:45,hold,,stay at the edge
+```
+
+- The 4th column is the strength. A value from 0 to 1 is intensity. Anything above 1 is read as bpm (45 to 150).
+- If the 4th column is left blank, the part uses 0.4.
+- `phase` is `build`, `rest` or `hold`. If blank, the part is `build`.
 
 ## Pulse JSON (version 1)
 

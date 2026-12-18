@@ -140,8 +140,8 @@ fun AudioSyncCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
                             suppressNextStopLock()
-                            importer.launch(arrayOf("application/json", "text/plain", "application/x-subrip", "text/vtt", "application/octet-stream"))
-                        }) { Text("Import analysis") }
+                            importer.launch(arrayOf("application/json", "text/plain", "text/csv", "text/comma-separated-values", "application/x-subrip", "text/vtt", "application/octet-stream"))
+                        }) { Text("Import pacing") }
                         TextButton(onClick = {
                             suppressNextStopLock()
                             exporter.launch(state.trackName.substringBeforeLast('.') + "-analysis.json")
@@ -186,10 +186,10 @@ private fun AnalysisFormatDialog(onDismiss: () -> Unit) {
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Import a transcript, a pace plan, or both for the track you've picked. Pulse reads:",
+                    "Upload your own pacing (and/or a transcript) for the track you've picked with Import pacing. Pulse reads:",
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Text("• Pulse JSON (below), from Export or made by you or an AI\n• Subtitle files (.srt or .vtt), used as the transcript", style = MaterialTheme.typography.bodyMedium)
+                Text("• A pacing spreadsheet (.csv), one row per part:\n   start, end, phase, intensity or bpm, note\n   e.g. 0:45, 1:00, rest, 0, told to stop\n• Pulse JSON (below), from Export or made by you or an AI\n• Subtitle files (.srt or .vtt), used as the transcript", style = MaterialTheme.typography.bodyMedium)
                 Text(
                     FORMAT_EXAMPLE,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
