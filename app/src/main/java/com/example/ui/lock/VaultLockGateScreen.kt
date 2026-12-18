@@ -124,7 +124,7 @@ private fun VaultInitialSetupCard(
 ) {
     Text("Create your Pulse vault", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
     Text(
-        "No network access. Your journal is encrypted with a hardware key that only your fingerprint or face can release.",
+        "Your journal never leaves the device. It is encrypted with a hardware key that only your fingerprint or face can release.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center

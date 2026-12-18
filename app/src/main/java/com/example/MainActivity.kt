@@ -255,6 +255,10 @@ private fun PulseUnlockedApp(
     val awaitingPostSave by edgeVm.postSessionAwaitingSave.collectAsStateWithLifecycle()
     val replayEvents by edgeVm.replayEvents.collectAsStateWithLifecycle()
     val compareEvents by edgeVm.compareEvents.collectAsStateWithLifecycle()
+    val audioSync by edgeVm.audioSync.collectAsStateWithLifecycle()
+    val aiSettings by edgeVm.aiSettings.collectAsStateWithLifecycle()
+    val audioSyncTrack by edgeVm.audioSyncTrackName.collectAsStateWithLifecycle()
+    val audioSyncNotes by edgeVm.audioSyncNotes.collectAsStateWithLifecycle()
 
     val searchQuery by vaultVm.searchQuery.collectAsStateWithLifecycle()
     val selectedTag by vaultVm.selectedTagFilter.collectAsStateWithLifecycle()
@@ -280,6 +284,11 @@ private fun PulseUnlockedApp(
             currentTab = PulseTab.OVERVIEW
         }
         if (settings.isEdgeModeHidden) tabHistory.remove(PulseTab.EDGE)
+    }
+
+    // Gemini settings are decrypted only while unlocked, and cleared on lock; reload on demand.
+    LaunchedEffect(currentTab) {
+        if (currentTab == PulseTab.EDGE || currentTab == PulseTab.SETTINGS) edgeVm.refreshAiSettings()
     }
 
     LaunchedEffect(vaultMsg) {
@@ -324,7 +333,9 @@ private fun PulseUnlockedApp(
             onSaveCompleted = { f, d, t, n -> edgeVm.saveCompletedSession(f, d, t, n) },
             onDiscardCompleted = { edgeVm.discardCompletedSession() },
             onSelectCompareSession = { edgeVm.loadCompareEvents(it) },
-            onCloseFinished = { edgeVm.closeSessionScreen() }
+            onCloseFinished = { edgeVm.closeSessionScreen() },
+            audioTrackName = audioSyncTrack,
+            audioNotes = audioSyncNotes
         )
         return
     }
@@ -468,7 +479,12 @@ private fun PulseUnlockedApp(
                             onImportRoutine = { uri, pw -> edgeVm.importRoutine(uri, pw) },
                             onCompleteKegel = { name, dur, reps -> edgeVm.logKegelRoutine(name, dur, reps) },
                             onStartChallenge = { t, d, days, sess, odds, pin -> edgeVm.startChallenge(t, d, days, sess, odds, pin) },
-                            onEndChallengeWithPin = { ch, pin, cb -> edgeVm.endChallengeEarly(ch, pin, cb) }
+                            onEndChallengeWithPin = { ch, pin, cb -> edgeVm.endChallengeEarly(ch, pin, cb) },
+                            audioSync = audioSync,
+                            onlineAiOn = aiSettings.enabled,
+                            onPickAudio = { uri, name -> edgeVm.analyzeAudioTrack(uri, name) },
+                            onClearAudio = { edgeVm.clearAudioTrack() },
+                            onStartAudioSync = { odds, hidden -> edgeVm.startAudioSyncSession(odds, hidden, settings) }
                         )
                         PulseTab.INSIGHTS -> InsightsScreen(
                             dailyRollups = dailyRollups,
@@ -482,7 +498,7 @@ private fun PulseUnlockedApp(
                         )
                         PulseTab.SETTINGS -> {
                             val snap = config ?: return@Box
-                            LaunchedEffect(settings, snap) { vaultVm.refreshSecurityStatus(activity) }
+                            LaunchedEffect(settings, snap, aiSettings.enabled) { vaultVm.refreshSecurityStatus(activity) }
                             val audit by vaultVm.securityReport.collectAsStateWithLifecycle()
                             SettingsAndSecurityScreen(
                                 config = snap,
@@ -496,7 +512,9 @@ private fun PulseUnlockedApp(
                                 onEndChallengeEscapeHatch = { edgeVm.forceEndChallengeFromSettings(it) },
                                 onExportArchive = { uri, pw -> vaultVm.exportArchive(uri, pw.toCharArray()) },
                                 onImportArchive = { uri, pw -> vaultVm.importArchive(uri, pw.toCharArray()) },
-                                onLockNow = { vaultVm.lockVaultNow() }
+                                onLockNow = { vaultVm.lockVaultNow() },
+                                aiSettings = aiSettings,
+                                onSaveAiSettings = { edgeVm.saveAiSettings(it) }
                             )
                         }
                     }

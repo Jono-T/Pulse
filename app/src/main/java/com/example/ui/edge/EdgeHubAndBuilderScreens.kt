@@ -57,7 +57,12 @@ fun EdgeModeHubScreen(
     onImportRoutine: (android.net.Uri, String?) -> Unit,
     onCompleteKegel: (String, Int, Int) -> Unit,
     onStartChallenge: (String, String, Int, Int, Int, String?) -> Unit,
-    onEndChallengeWithPin: (ChallengeEntity, String?, (Boolean, String) -> Unit) -> Unit
+    onEndChallengeWithPin: (ChallengeEntity, String?, (Boolean, String) -> Unit) -> Unit,
+    audioSync: AudioSyncUiState = AudioSyncUiState.Idle,
+    onlineAiOn: Boolean = false,
+    onPickAudio: (android.net.Uri, String) -> Unit = { _, _ -> },
+    onClearAudio: () -> Unit = {},
+    onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit = { _, _ -> }
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
@@ -87,7 +92,12 @@ fun EdgeModeHubScreen(
                 onStartDeck = onStartDeck,
                 onToggleCard = onToggleCard,
                 onCreateCard = onCreateCard,
-                onResetPrograms = onResetPrograms
+                onResetPrograms = onResetPrograms,
+                audioSync = audioSync,
+                onlineAiOn = onlineAiOn,
+                onPickAudio = onPickAudio,
+                onClearAudio = onClearAudio,
+                onStartAudioSync = onStartAudioSync
             )
             1 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
                 onStartGuided(preset, TempoPattern.CONSTANT, 5, odds, false, proto, null)
@@ -128,7 +138,12 @@ private fun EdgeTrainTab(
     onStartDeck: (Int, Boolean) -> Unit,
     onToggleCard: (ChallengeCardEntity) -> Unit,
     onCreateCard: (String, String) -> Unit,
-    onResetPrograms: () -> Unit
+    onResetPrograms: () -> Unit,
+    audioSync: AudioSyncUiState,
+    onlineAiOn: Boolean,
+    onPickAudio: (android.net.Uri, String) -> Unit,
+    onClearAudio: () -> Unit,
+    onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit
 ) {
     var useOdds by remember { mutableStateOf(false) }
     var oddsPercent by remember { mutableIntStateOf(30) }
@@ -207,6 +222,17 @@ private fun EdgeTrainTab(
                 Spacer(Modifier.width(8.dp))
                 Text("Start Free Session")
             }
+        }
+
+        item {
+            val effOdds = if (useOdds) oddsPercent else -1
+            AudioSyncCard(
+                state = audioSync,
+                onlineAiOn = onlineAiOn,
+                onPick = onPickAudio,
+                onClear = onClearAudio,
+                onStart = { onStartAudioSync(effOdds, oddsHidden) }
+            )
         }
 
         item {

@@ -21,17 +21,19 @@ data class SecurityInputs(
     val strongBiometricEnrolled: Boolean,
     val keyHierarchyVersion: Int,
     val hasRecoveryKey: Boolean,
-    val sqlCipherVersion: String
+    val sqlCipherVersion: String,
+    val onlineAiEnabled: Boolean = false
 )
 
 object SecurityStatus {
 
     /**
-     * Permissions Pulse must never hold: network, Bluetooth, location, health/body sensors
-     * and broad storage. Matched by suffix so platform and androidx/health prefixes both count.
+     * Permissions Pulse must never hold: network state, Bluetooth, location, health/body sensors
+     * and broad storage. INTERNET is allowed only for the opt-in Gemini pacing feature, and
+     * [NetworkGate] restricts it to that one HTTPS host. Matched by suffix so platform and androidx/health prefixes both count.
      */
     private val forbiddenSuffixes = listOf(
-        ".INTERNET", ".ACCESS_NETWORK_STATE", ".ACCESS_WIFI_STATE", ".CHANGE_NETWORK_STATE",
+        ".ACCESS_NETWORK_STATE", ".ACCESS_WIFI_STATE", ".CHANGE_NETWORK_STATE",
         ".BLUETOOTH", ".BLUETOOTH_ADMIN", ".BLUETOOTH_CONNECT", ".BLUETOOTH_SCAN", ".BLUETOOTH_ADVERTISE",
         ".ACCESS_FINE_LOCATION", ".ACCESS_COARSE_LOCATION", ".ACCESS_BACKGROUND_LOCATION",
         ".BODY_SENSORS", ".BODY_SENSORS_BACKGROUND", ".ACTIVITY_RECOGNITION",
@@ -48,9 +50,21 @@ object SecurityStatus {
         val checks = mutableListOf<SecurityCheck>()
         val forbidden = forbiddenPermissions(i.requestedPermissions)
         checks += if (forbidden.isEmpty()) {
-            SecurityCheck("No network, Bluetooth, location or health access", CheckLevel.PASS, "Nothing can leave the device from Pulse.")
+            SecurityCheck("No Bluetooth, location or health access", CheckLevel.PASS, "Pulse can't see your location, sensors or nearby devices.")
         } else {
             SecurityCheck("Unexpected permissions", CheckLevel.FAIL, forbidden.joinToString { it.substringAfterLast('.') })
+        }
+        val hasInternet = i.requestedPermissions.any { it.endsWith(".INTERNET") }
+        checks += when {
+            !hasInternet -> SecurityCheck("No network access", CheckLevel.PASS, "Nothing can leave the device from Pulse.")
+            i.onlineAiEnabled -> SecurityCheck(
+                "Online pacing (Gemini) on", CheckLevel.INFO,
+                "Only audio transcripts go to Google over HTTPS. Your vault never leaves the device."
+            )
+            else -> SecurityCheck(
+                "Network locked to one service, and off", CheckLevel.PASS,
+                "Pulse only connects to Gemini, and only if you turn on online pacing."
+            )
         }
         checks += if (i.allowBackupDisabled) {
             SecurityCheck("Cloud and device backup off", CheckLevel.PASS, "The vault is never copied into backups.")

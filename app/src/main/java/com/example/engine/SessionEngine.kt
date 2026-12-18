@@ -226,6 +226,35 @@ class SessionEngine(
 
     fun flattenBlocks(blocks: List<RoutineBlock>): List<FlattenedStep> = RoutineGraph.flatten(blocks, random)
 
+    /**
+     * A session whose steps were planned from an audio track ([AudioSyncPlanner] /
+     * [SpeechCues]), so the pace follows the audio as it plays. The cap covers the whole track.
+     */
+    fun startAudioSyncSession(
+        steps: List<FlattenedStep>,
+        finishOddsPercent: Int = -1,
+        oddsHidden: Boolean = false,
+        coach: CoachSnapshot? = null,
+        enableBreakNudges: Boolean = false
+    ): SessionLiveState {
+        val totalMs = steps.sumOf { it.durationMillis }
+        val minutes = ((totalMs + 59_999L) / 60_000L).toInt() + 1
+        return startSessionInternal(
+            mode = SessionMode.AUDIO_SYNC,
+            protocolType = null,
+            tempo = steps.firstOrNull()?.tempoPattern ?: TempoPattern.CONSTANT,
+            stepsList = steps,
+            finishOdds = finishOddsPercent,
+            oddsHidden = oddsHidden,
+            maxMinutes = minutes,
+            coach = coach,
+            programId = null,
+            routineId = null,
+            cards = emptyList(),
+            breakNudges = enableBreakNudges
+        )
+    }
+
     private fun startSessionInternal(
         mode: SessionMode,
         protocolType: ProtocolType?,

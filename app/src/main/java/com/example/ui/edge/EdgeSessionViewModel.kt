@@ -63,6 +63,171 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private val _compareEvents = MutableStateFlow<List<EdgeEventEntity>>(emptyList())
     val compareEvents: StateFlow<List<EdgeEventEntity>> = _compareEvents.asStateFlow()
 
+    // ---- Sync to audio ----
+    private val audioDecoder = com.example.media.AudioTrackDecoder(app)
+    private val transcriber = com.example.media.OnDeviceTranscriber(app)
+    private val geminiClient = com.example.ai.GeminiPaceClient()
+    val aiSettingsStore = com.example.security.AiSettingsStore(app, app.keySession)
+    private val syncedPlayer = com.example.media.SyncedAudioPlayer(app)
+    private var audioSyncJob: kotlinx.coroutines.Job? = null
+    private var audioSyncUri: android.net.Uri? = null
+    private var audioSyncSessionId: String? = null
+
+    private val _audioSync = MutableStateFlow<AudioSyncUiState>(AudioSyncUiState.Idle)
+    val audioSync: StateFlow<AudioSyncUiState> = _audioSync.asStateFlow()
+
+    /** (start ms, note) for the running Audio Sync session; empty otherwise. */
+    private val _audioSyncNotes = MutableStateFlow<List<Pair<Long, String>>>(emptyList())
+    val audioSyncNotes: StateFlow<List<Pair<Long, String>>> = _audioSyncNotes.asStateFlow()
+
+    private val _audioSyncTrackName = MutableStateFlow<String?>(null)
+    val audioSyncTrackName: StateFlow<String?> = _audioSyncTrackName.asStateFlow()
+
+    private val _aiSettings = MutableStateFlow(com.example.security.AiSettings())
+    val aiSettings: StateFlow<com.example.security.AiSettings> = _aiSettings.asStateFlow()
+
+    fun refreshAiSettings() {
+        viewModelScope.launch { _aiSettings.value = runCatching { aiSettingsStore.load() }.getOrDefault(com.example.security.AiSettings()) }
+    }
+
+    fun saveAiSettings(settings: com.example.security.AiSettings) {
+        viewModelScope.launch {
+            runCatching { aiSettingsStore.save(settings) }
+                .onSuccess { _aiSettings.value = settings; _edgeActionMessage.value = "Gemini settings saved." }
+                .onFailure { _edgeActionMessage.value = "Couldn't save the Gemini settings." }
+        }
+    }
+
+    /**
+     * Decodes and analyses the picked track: voice tone on the phone, transcription on the
+     * phone, then (only if the user turned it on) Gemini reads the transcript for context.
+     * Each step falls back to the one before if it isn't available.
+     */
+    fun analyzeAudioTrack(uri: android.net.Uri, displayName: String) {
+        audioSyncJob?.cancel()
+        audioSyncUri = uri
+        audioSyncJob = viewModelScope.launch {
+            try {
+                _audioSync.value = AudioSyncUiState.Working("Reading the audio…", 0f)
+                val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    audioDecoder.decode(uri, onProgress = { p -> _audioSync.value = AudioSyncUiState.Working("Reading the audio…", p) })
+                }
+                val analysis = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    AudioSyncPlanner.analyze(decoded.envelope)
+                }
+                val toneSteps = AudioSyncPlanner.plan(analysis)
+                var source = "Voice only"
+                var fallback: String? = null
+                var cueCount = 0
+                var planned: List<PlannedStep> = toneSteps.map { PlannedStep(it, null) }
+
+                _audioSync.value = AudioSyncUiState.Working("Transcribing on the phone…")
+                when (val t = transcriber.transcribe(uri) { msg -> _audioSync.value = AudioSyncUiState.Working(msg) }) {
+                    is com.example.media.OnDeviceTranscriber.Result.Ok -> {
+                        val voiced = AudioSyncPlanner.voicedMask(decoded.envelope.rms)
+                        val segments = SpeechCues.alignToVoiced(t.pieces, voiced, decoded.envelope.hopSeconds)
+                        val cues = SpeechCues.extract(segments)
+                        cueCount = cues.size
+                        val offline = SpeechCues.applyCues(analysis.sections, toneSteps, cues, analysis.durationMillis)
+                        planned = offline.map { PlannedStep(it, null) }
+                        source = "Phrases + voice"
+
+                        val ai = _aiSettings.value.takeIf { it.isUsable } ?: aiSettingsStore.load().also { _aiSettings.value = it }
+                        if (ai.isUsable && segments.isNotEmpty()) {
+                            _audioSync.value = AudioSyncUiState.Working("Gemini is reading the transcript…")
+                            val prompt = AiPacePlan.buildTranscriptPrompt(segments, analysis.sections, analysis.durationMillis)
+                            when (val r = geminiClient.planPace(ai, prompt, analysis.durationMillis)) {
+                                is com.example.ai.GeminiPaceClient.Result.Ok -> {
+                                    planned = AiPacePlan.toSteps(r.segments, analysis.sections, offline, analysis.durationMillis)
+                                    source = "Gemini"
+                                }
+                                is com.example.ai.GeminiPaceClient.Result.Blocked -> fallback = r.reason + " Using phrases and voice instead."
+                                is com.example.ai.GeminiPaceClient.Result.Failed -> fallback = r.reason + " Using phrases and voice instead."
+                            }
+                        } else if (!ai.isUsable) {
+                            fallback = "Online analysis is off, so phrases and voice set the pace."
+                        }
+                    }
+                    is com.example.media.OnDeviceTranscriber.Result.Unavailable -> fallback = t.reason + " Pace follows the voice only."
+                    is com.example.media.OnDeviceTranscriber.Result.Failed -> fallback = "Transcription failed (${t.reason}). Pace follows the voice only."
+                }
+
+                if (planned.isEmpty()) {
+                    _audioSync.value = AudioSyncUiState.Error("That track is too short or silent to plan a session.")
+                    return@launch
+                }
+                var t0 = 0L
+                val curve = planned.map { p ->
+                    val v = if (p.step.phase == SessionPhase.BUILD) (p.step.maxBpm - AudioSyncPlanner.MIN_STROKE_BPM).toFloat() /
+                        (AudioSyncPlanner.MAX_STROKE_BPM - AudioSyncPlanner.MIN_STROKE_BPM) else 0f
+                    (t0 to v.coerceIn(0f, 1f)).also { t0 += p.step.durationMillis }
+                }
+                _audioSync.value = AudioSyncUiState.Ready(
+                    trackName = displayName,
+                    durationMillis = analysis.durationMillis,
+                    kind = analysis.kind,
+                    source = source,
+                    fallbackReason = fallback,
+                    cueCount = cueCount,
+                    steps = planned,
+                    paceCurve = curve
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: com.example.media.AudioTrackDecoder.UnsupportedAudioException) {
+                _audioSync.value = AudioSyncUiState.Error(e.message ?: "Couldn't read that audio file.")
+            } catch (e: Exception) {
+                _audioSync.value = AudioSyncUiState.Error("Analysis failed (${e.javaClass.simpleName}).")
+            }
+        }
+    }
+
+    fun clearAudioTrack() {
+        audioSyncJob?.cancel()
+        audioSyncUri = null
+        _audioSync.value = AudioSyncUiState.Idle
+    }
+
+    fun startAudioSyncSession(odds: Int, oddsHidden: Boolean, settings: VaultFeatureSettingsEntity) {
+        val ready = _audioSync.value as? AudioSyncUiState.Ready ?: return
+        val uri = audioSyncUri ?: return
+        viewModelScope.launch {
+            if (!syncedPlayer.load(uri)) {
+                _edgeActionMessage.value = "Couldn't play that audio file."
+                return@launch
+            }
+            val coach = repository.getCoachSnapshot()
+            val sessionOdds = ChallengeRules.sessionOdds(repository.activeChallengeForSession(), odds)
+            prepareAudioAndDisplay(settings)
+            activeProgramId = null
+            activeRoutineId = null
+            sessionStartedWallMillis = System.currentTimeMillis()
+            var t = 0L
+            _audioSyncNotes.value = ready.steps.mapNotNull { p -> (t to p.note).also { t += p.step.durationMillis }.let { (s, n) -> n?.let { s to it } } }
+            _audioSyncTrackName.value = ready.trackName
+            val st = engine.startAudioSyncSession(
+                steps = ready.steps.map { it.step },
+                finishOddsPercent = sessionOdds,
+                oddsHidden = oddsHidden,
+                coach = coach,
+                enableBreakNudges = false
+            )
+            audioSyncSessionId = st.sessionId
+            onSessionStarted(st, HapticStyle.STANDARD)
+            syncedPlayer.playFrom(0L)
+        }
+    }
+
+    private fun isAudioSyncActive(): Boolean =
+        audioSyncSessionId != null && audioSyncSessionId == engine.currentState.sessionId
+
+    private fun stopAudioSyncPlayback() {
+        syncedPlayer.release()
+        audioSyncSessionId = null
+        _audioSyncNotes.value = emptyList()
+        _audioSyncTrackName.value = null
+    }
+
     private val _edgeActionMessage = MutableStateFlow<String?>(null)
     val edgeActionMessage: StateFlow<String?> = _edgeActionMessage.asStateFlow()
 
@@ -377,6 +542,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onPauseTap() {
+        if (isAudioSyncActive()) syncedPlayer.pause()
         val st = engine.pauseSession()
         publish(st, force = true)
         lastPhaseObserved = st.phase
@@ -395,6 +561,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 cueController.triggerPhaseCue(st.phase, activeHapticStyle, _audioCuesEnabled.value)
             }
             cueController.startObservingAudioDevices()
+            if (isAudioSyncActive()) syncedPlayer.playFrom(st.totalActiveMillis)
             if (sessionLoopJob?.isActive != true || checkpointLoopJob?.isActive != true) {
                 startLoops(activeHapticStyle)
             }
@@ -427,6 +594,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun onReachedComplete() {
         if (_postSessionAwaitingSave.value) return
+        if (isAudioSyncActive()) stopAudioSyncPlayback()
         sessionLoopJob?.cancel()
         checkpointLoopJob?.cancel()
         cueController.stopAllAndResetOverrides()
@@ -471,6 +639,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun closeSessionScreen() {
+        stopAudioSyncPlayback()
         sessionLoopJob?.cancel()
         checkpointLoopJob?.cancel()
         cueController.stopAllAndResetOverrides()
@@ -705,11 +874,21 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    override fun onCleared() {
+        syncedPlayer.release()
+        super.onCleared()
+    }
+
     fun clearMessage() {
         _edgeActionMessage.value = null
     }
 
     private fun flushAndPauseOnLockSync() {
+        // The player stays loaded so resuming after unlock picks up at the same spot.
+        syncedPlayer.pause()
+        audioSyncJob?.cancel()
+        if (_audioSync.value is AudioSyncUiState.Working) _audioSync.value = AudioSyncUiState.Idle
+        _aiSettings.value = com.example.security.AiSettings()
         sessionLoopJob?.cancel()
         checkpointLoopJob?.cancel()
         cueController.stopAllAndResetOverrides()

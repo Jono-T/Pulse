@@ -37,6 +37,8 @@ object KeyHierarchy {
     private val PHOTO_SALT = "pulse-photo-wrap-salt".toByteArray(Charsets.US_ASCII)
     private val PHOTO_INFO = "pulse-photo-wrap-v1".toByteArray(Charsets.US_ASCII)
     private val RECOVERY_INFO = "pulse-recovery-v2".toByteArray(Charsets.US_ASCII)
+    private val APP_SECRETS_SALT = "pulse-app-secrets-salt".toByteArray(Charsets.US_ASCII)
+    private val APP_SECRETS_INFO = "pulse-app-secrets-v1".toByteArray(Charsets.US_ASCII)
     private val RECOVERY_AAD = "pulse-recovery-v2".toByteArray(Charsets.US_ASCII)
 
     fun newKeystoreSecret(): ByteArray = CryptoPrimitives.randomBytes(SECRET_BYTES)
@@ -68,6 +70,10 @@ object KeyHierarchy {
 
     fun derivePhotoWrapKey(masterKey: ByteArray): ByteArray =
         CryptoPrimitives.hkdfSha256(masterKey, PHOTO_SALT, PHOTO_INFO, 32)
+
+    /** Key for small app secrets kept outside the database (e.g. the Gemini API key). */
+    fun deriveAppSecretsKey(masterKey: ByteArray): ByteArray =
+        CryptoPrimitives.hkdfSha256(masterKey, APP_SECRETS_SALT, APP_SECRETS_INFO, 32)
 
     /** Returns `iv || ciphertext+tag`. */
     fun wrapWithRecoveryCode(keystoreSecret: ByteArray, recoveryCode: String, recoverySalt: ByteArray): ByteArray {
