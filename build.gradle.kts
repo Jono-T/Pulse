@@ -11,7 +11,11 @@ plugins {
 // (gradle.lockfile / buildscript-gradle.lockfile) and every artifact is checked against
 // gradle/verification-metadata.xml. Refresh both after a dependency change with:
 //   ./gradlew --write-locks --write-verification-metadata sha256 \
-//       assembleDebug assembleRelease testDebugUnitTest :baselineprofile:assemble
+//       :app:assembleDebug :app:assembleRelease :app:assembleBenchmark :app:testDebugUnitTest \
+//       :baselineprofile:assemble
+// (CI does this automatically on a PR when gradle/verification-metadata.xml has no components.)
+// The metadata trusts only IDE -sources/-javadoc jars and aapt2, whose OS-specific classifier
+// (linux/osx/windows) can't be checksummed from a single machine.
 buildscript {
   configurations.classpath {
     resolutionStrategy.activateDependencyLocking()
