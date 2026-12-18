@@ -179,5 +179,6 @@ data class SessionCheckpoint(
     val awaitingArousalGate: Boolean = false,
     val lockedFinishRoll: Int? = null,
     val deckCards: List<DeckCard> = emptyList(),
-    val deckRemaining: List<DeckCard> = emptyList()
+    val deckRemaining: List<DeckCard> = emptyList(),
+    val breakNudgesEnabled: Boolean = true
 )

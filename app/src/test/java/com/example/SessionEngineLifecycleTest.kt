@@ -7,6 +7,7 @@ import com.example.engine.FinishDecision
 import com.example.engine.FinishOutcome
 import com.example.engine.LoggedEdgeEvent
 import com.example.engine.MonotonicClock
+import com.example.engine.ProtocolType
 import com.example.engine.RandomSource
 import com.example.engine.RoutineBlock
 import com.example.engine.RoutineBlockType
@@ -22,6 +23,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -219,5 +221,49 @@ class SessionEngineLifecycleTest {
         )
         val summary = ScoringEngine.summarizeAndScore(events, 200_000L, targetBuildSec = 60, lostControl = false)
         assertEquals(60, summary.avgTimeToEdgeSec)
+    }
+
+    @Test
+    fun breakNudges_canBeTurnedOffAndStayOffAfterRestore() {
+        val clock = StepClock()
+        val engine = SessionEngine(clock, QueueRandom())
+        engine.startFreeSession(maxMinutes = 60, enableBreakNudges = false)
+        clock.advance(25 * 60)
+        val st = engine.advanceTime()
+        assertEquals(null, st.breakNudgeMessage)
+        val cp = engine.toCheckpoint()
+        assertEquals(false, cp.breakNudgesEnabled)
+
+        val restored = SessionEngine(clock, QueueRandom())
+        restored.restoreFromCheckpoint(cp, emptyList(), null)
+        restored.resumeSession()
+        clock.advance(20 * 60)
+        assertEquals(null, restored.advanceTime().breakNudgeMessage)
+    }
+
+    @Test
+    fun breakNudges_onByDefault() {
+        val clock = StepClock()
+        val engine = SessionEngine(clock, QueueRandom())
+        engine.startFreeSession(maxMinutes = 60)
+        clock.advance(21 * 60)
+        assertNotNull(engine.advanceTime().breakNudgeMessage)
+    }
+
+    @Test
+    fun pacedBreathingDefault_replacesRestOnlyWithoutProtocol() {
+        val clock = StepClock()
+        val plain = SessionEngine(clock, QueueRandom())
+        plain.startGuidedSession(DifficultyPreset.GENTLE, TempoPattern.CONSTANT, rounds = 1, enablePacedBreathingDefault = true)
+        clock.advance(91)
+        assertEquals(SessionPhase.BREATHE, plain.advanceTime().phase)
+
+        val squeeze = SessionEngine(clock, QueueRandom())
+        squeeze.startGuidedSession(
+            DifficultyPreset.GENTLE, TempoPattern.CONSTANT, rounds = 1,
+            protocol = ProtocolType.SQUEEZE, enablePacedBreathingDefault = true
+        )
+        clock.advance(91)
+        assertEquals(SessionPhase.SQUEEZE, squeeze.advanceTime().phase)
     }
 }
