@@ -58,12 +58,12 @@ object SecurityStatus {
         checks += when {
             !hasInternet -> SecurityCheck("No network access", CheckLevel.PASS, "Nothing can leave the device from Pulse.")
             i.onlineAiEnabled -> SecurityCheck(
-                "Online pacing (Gemini) on", CheckLevel.INFO,
-                "Only audio transcripts go to Google over HTTPS. Your vault never leaves the device."
+                "Online pacing on", CheckLevel.INFO,
+                "Only audio you pick for Sync to audio (or its transcript) goes to Gemini or your backup AI over HTTPS. Your vault never leaves the device."
             )
             else -> SecurityCheck(
-                "Network locked to one service, and off", CheckLevel.PASS,
-                "Pulse only connects to Gemini, and only if you turn on online pacing."
+                "Network off until you turn on online pacing", CheckLevel.PASS,
+                "Pulse only connects to Gemini (or a backup AI you add), and only for Sync to audio."
             )
         }
         checks += if (i.allowBackupDisabled) {

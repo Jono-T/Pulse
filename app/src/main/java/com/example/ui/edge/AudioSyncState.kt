@@ -18,7 +18,11 @@ sealed interface AudioSyncUiState {
         val cueCount: Int,
         val steps: List<PlannedStep>,
         /** Pace per step for the preview graph, 0..1. */
-        val paceCurve: List<Pair<Long, Float>>
+        val paceCurve: List<Pair<Long, Float>>,
+        /** "phone" or "gemini", or null if there was no transcript. */
+        val transcriptBy: String? = null,
+        /** True if this came from a saved analysis rather than a fresh one. */
+        val fromSaved: Boolean = false
     ) : AudioSyncUiState
     data class Error(val message: String) : AudioSyncUiState
 }

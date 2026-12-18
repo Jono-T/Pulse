@@ -31,7 +31,8 @@ fun AudioSyncCard(
     onlineAiOn: Boolean,
     onPick: (Uri, String) -> Unit,
     onClear: () -> Unit,
-    onStart: () -> Unit
+    onStart: () -> Unit,
+    onRedo: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val suppressNextStopLock = LocalSuppressNextStopLock.current
@@ -57,7 +58,7 @@ fun AudioSyncCard(
                 AudioSyncUiState.Idle -> {
                     Text(
                         if (onlineAiOn) {
-                            "Pick a track. Pulse listens to the voice, transcribes it on the phone and asks Gemini what's happening, then paces the session to match."
+                            "Pick a track. Pulse listens to the voice, transcribes it, and asks the AI what's happening, then paces the session to match."
                         } else {
                             "Pick a track. Pulse listens to the voice and transcribes it on the phone, then paces the session to the words and tone. Turn on online pacing in Settings for scene-aware pacing."
                         },
@@ -93,6 +94,19 @@ fun AudioSyncCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary
                     )
+                    val origin = listOfNotNull(
+                        when (state.transcriptBy) {
+                            "gemini" -> "Transcribed by Gemini"
+                            "phone" -> "Transcribed on the phone"
+                            "backup" -> "Transcribed by the backup AI"
+                            "deepgram" -> "Transcribed by Deepgram"
+                            else -> null
+                        },
+                        if (state.fromSaved) "saved result, nothing re-sent" else null
+                    ).joinToString(" • ")
+                    if (origin.isNotEmpty()) {
+                        Text(origin, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     state.fallbackReason?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -104,6 +118,7 @@ fun AudioSyncCard(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = launchPicker) { Text("Change track") }
+                        TextButton(onClick = onRedo) { Text("Redo analysis") }
                         TextButton(onClick = onClear) { Text("Clear") }
                     }
                 }

@@ -219,6 +219,7 @@ class KeyHierarchySession(
         runCatching { context.deleteDatabase("pulse_vault.db") }
         runCatching { File(context.filesDir, "vault_photos").deleteRecursively() }
         runCatching { File(context.noBackupFilesDir, AiSettingsStore.FILE_NAME).delete() }
+        runCatching { File(context.noBackupFilesDir, AudioAnalysisCache.DIR_NAME).deleteRecursively() }
     }
 
     fun lockNow() {

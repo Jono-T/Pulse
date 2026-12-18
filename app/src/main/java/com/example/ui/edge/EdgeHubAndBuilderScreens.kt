@@ -62,7 +62,8 @@ fun EdgeModeHubScreen(
     onlineAiOn: Boolean = false,
     onPickAudio: (android.net.Uri, String) -> Unit = { _, _ -> },
     onClearAudio: () -> Unit = {},
-    onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit = { _, _ -> }
+    onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit = { _, _ -> },
+    onRedoAudio: () -> Unit = {}
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
@@ -97,7 +98,8 @@ fun EdgeModeHubScreen(
                 onlineAiOn = onlineAiOn,
                 onPickAudio = onPickAudio,
                 onClearAudio = onClearAudio,
-                onStartAudioSync = onStartAudioSync
+                onStartAudioSync = onStartAudioSync,
+                onRedoAudio = onRedoAudio
             )
             1 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
                 onStartGuided(preset, TempoPattern.CONSTANT, 5, odds, false, proto, null)
@@ -143,7 +145,8 @@ private fun EdgeTrainTab(
     onlineAiOn: Boolean,
     onPickAudio: (android.net.Uri, String) -> Unit,
     onClearAudio: () -> Unit,
-    onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit
+    onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit,
+    onRedoAudio: () -> Unit
 ) {
     var useOdds by remember { mutableStateOf(false) }
     var oddsPercent by remember { mutableIntStateOf(30) }
@@ -231,7 +234,8 @@ private fun EdgeTrainTab(
                 onlineAiOn = onlineAiOn,
                 onPick = onPickAudio,
                 onClear = onClearAudio,
-                onStart = { onStartAudioSync(effOdds, oddsHidden) }
+                onStart = { onStartAudioSync(effOdds, oddsHidden) },
+                onRedo = onRedoAudio
             )
         }
 

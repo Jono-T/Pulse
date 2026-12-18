@@ -1,6 +1,8 @@
 package com.example.ui.insights
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,7 +33,7 @@ fun OnlinePacingCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Online pacing (Gemini)", style = MaterialTheme.typography.titleMedium)
+                    Text("Online AI pacing", style = MaterialTheme.typography.titleMedium)
                     Text(
                         if (settings.enabled) "On" else "Off",
                         style = MaterialTheme.typography.labelMedium,
@@ -45,10 +47,70 @@ fun OnlinePacingCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
                 )
             }
             Text(
-                "When on, Sync to audio sends the track's transcript (text only, with rough loudness levels) to Google's Gemini API so it can understand the scene and set the pace. Audio, journal entries and anything else in your vault never leave the phone. Connections go over HTTPS to that one Google address only. Google's API terms apply to what you send.",
+                "When on, Sync to audio sends the track's transcript (text with rough loudness levels) to your pacing service (Gemini or your backup AI) so it can understand the scene and set the pace. " +
+                    when (settings.transcribeMode) {
+                        AiSettings.TRANSCRIBE_PHONE -> "Audio never leaves the phone."
+                        AiSettings.TRANSCRIBE_GEMINI -> "The audio itself is also sent to your transcription service: a small re-encoded copy, without the file name. Gemini deletes its copy as soon as the transcript is back."
+                        else -> "If the phone can't transcribe a track, the audio itself is also sent to your transcription service: a small re-encoded copy, without the file name. Gemini deletes its copy as soon as the transcript is back."
+                    } +
+                    " Journal entries and anything else in your vault never leave the phone. Connections go over HTTPS to the services you set up here only, and their own terms apply to what you send.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Text("Who transcribes the audio", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    AiSettings.TRANSCRIBE_AUTO to "Phone, then AI",
+                    AiSettings.TRANSCRIBE_GEMINI to "Always AI",
+                    AiSettings.TRANSCRIBE_PHONE to "Phone only"
+                ).forEach { (mode, label) ->
+                    FilterChip(
+                        selected = settings.transcribeMode == mode,
+                        onClick = { onSave(settings.copy(transcribeMode = mode)) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Text("Transcription service (tried first; the others set up are the backups)", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    AiSettings.PROVIDER_GEMINI to "Gemini",
+                    AiSettings.PROVIDER_DEEPGRAM to "Deepgram",
+                    AiSettings.PROVIDER_BACKUP to "Backup AI"
+                ).forEach { (p, label) ->
+                    FilterChip(
+                        selected = settings.transcribeProvider == p,
+                        onClick = { onSave(settings.copy(transcribeProvider = p)) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Text("Scene pacing service", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(AiSettings.PROVIDER_GEMINI to "Gemini", AiSettings.PROVIDER_BACKUP to "Backup AI").forEach { (p, label) ->
+                    FilterChip(
+                        selected = settings.paceProvider == p,
+                        onClick = { onSave(settings.copy(paceProvider = p)) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Text(
+                "Services in use: " + listOfNotNull(
+                    if (settings.isUsable) "Gemini" else null,
+                    if (settings.deepgramUsable) "Deepgram" else null,
+                    settings.backupHost?.takeIf { settings.backupChatUsable || settings.backupTranscribeUsable }
+                ).joinToString().ifEmpty { "none yet, add a key below" },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.secondary
+            )
+            Text("Gemini", style = MaterialTheme.typography.labelLarge)
             Text(
                 if (hasKey) "API key saved (ends ${settings.apiKey.takeLast(4)}), encrypted with your vault key." else "No API key yet. Create one in Google AI Studio and paste it here.",
                 style = MaterialTheme.typography.labelMedium
@@ -87,6 +149,225 @@ fun OnlinePacingCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
                     OutlinedButton(onClick = { onSave(settings.copy(apiKey = "", enabled = false)); keyDraft = "" }) {
                         Text("Remove key")
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Saved track analyses: whether to keep them, and a list to delete one (so that track is
+ * transcribed again next time) or all of them.
+ */
+@Composable
+fun SavedAnalysesCard(
+    settings: AiSettings,
+    entries: List<com.example.security.AudioAnalysisCache.Entry>,
+    onSave: (AiSettings) -> Unit,
+    onDelete: (String) -> Unit,
+    onClearAll: () -> Unit
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Saved audio analyses", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Keeps each track's transcript and pace plan, encrypted with your vault key, so the same file opens instantly and isn't sent again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = settings.saveResults, onCheckedChange = { onSave(settings.copy(saveResults = it)) })
+            }
+            if (entries.isEmpty()) {
+                Text("Nothing saved yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            entries.forEach { e ->
+                val r = e.record
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(r.trackName, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                        val mins = r.durationMillis / 60_000
+                        val secs = (r.durationMillis / 1000) % 60
+                        val by = when (r.transcriptSource) {
+                            com.example.engine.AudioAnalysisRecord.SOURCE_GEMINI -> "Gemini transcript"
+                            com.example.engine.AudioAnalysisRecord.SOURCE_BACKUP -> "Backup AI transcript"
+                            com.example.engine.AudioAnalysisRecord.SOURCE_DEEPGRAM -> "Deepgram transcript"
+                            else -> "Phone transcript"
+                        }
+                        val pace = r.pace?.let { " • pace by ${r.paceModel ?: "AI"}" } ?: ""
+                        Text(
+                            "%d:%02d • %s%s".format(mins, secs, by, pace),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { onDelete(e.id) }) { Text("Delete") }
+                }
+            }
+            if (entries.size > 1) {
+                OutlinedButton(onClick = onClearAll) { Text("Delete all") }
+            }
+        }
+    }
+}
+
+/**
+ * Backup AI (or the main one, if chosen above): any OpenAI-compatible service, with its own key,
+ * on the one https address typed here.
+ */
+@Composable
+fun BackupAiCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
+    var baseUrl by remember(settings.backupBaseUrl) { mutableStateOf(settings.backupBaseUrl) }
+    var keyDraft by remember { mutableStateOf("") }
+    var chatModel by remember(settings.backupChatModel) { mutableStateOf(settings.backupChatModel) }
+    var sttModel by remember(settings.backupTranscribeModel) { mutableStateOf(settings.backupTranscribeModel) }
+    val hasKey = settings.backupApiKey.isNotBlank()
+    val urlOk = baseUrl.isBlank() || AiSettings.validBackupHost(baseUrl) != null
+
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Backup AI", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Any service with an OpenAI-compatible API, for transcription, scene pacing or both. Choose it as the main service above, or it steps in when the main one refuses or fails. It gets the same things Gemini would (the transcript, and the re-encoded audio if your transcription setting allows it), over HTTPS to the address below only. That service's own terms apply.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple("Groq", "https://api.groq.com/openai/v1", "whisper-large-v3"),
+                    Triple("OpenRouter", "https://openrouter.ai/api/v1", ""),
+                    Triple("xAI", "https://api.x.ai/v1", ""),
+                    Triple("OpenAI", "https://api.openai.com/v1", "whisper-1")
+                ).forEach { (label, url, stt) ->
+                    AssistChip(onClick = { baseUrl = url; sttModel = stt }, label = { Text(label) })
+                }
+            }
+            OutlinedTextField(
+                value = baseUrl,
+                onValueChange = { baseUrl = it.trim() },
+                label = { Text("Base URL (https)") },
+                singleLine = true,
+                isError = !urlOk,
+                supportingText = { if (!urlOk) Text("Needs to be an https address with no port or password.") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                if (hasKey) "API key saved (ends ${settings.backupApiKey.takeLast(4)}), encrypted with your vault key." else "No backup API key yet.",
+                style = MaterialTheme.typography.labelMedium
+            )
+            OutlinedTextField(
+                value = keyDraft,
+                onValueChange = { keyDraft = it.trim() },
+                label = { Text(if (hasKey) "Replace API key" else "API key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = chatModel,
+                onValueChange = { chatModel = it.trim() },
+                label = { Text("Chat model for pacing (blank = don't use)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = sttModel,
+                onValueChange = { sttModel = it.trim() },
+                label = { Text("Transcription model (blank = don't use)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        onSave(
+                            settings.copy(
+                                backupBaseUrl = baseUrl,
+                                backupApiKey = keyDraft.ifBlank { settings.backupApiKey },
+                                backupChatModel = chatModel,
+                                backupTranscribeModel = sttModel
+                            )
+                        )
+                        keyDraft = ""
+                    },
+                    enabled = urlOk
+                ) { Text("Save") }
+                if (hasKey || settings.backupBaseUrl.isNotBlank()) {
+                    OutlinedButton(onClick = {
+                        onSave(settings.copy(backupBaseUrl = "", backupApiKey = "", backupChatModel = "", backupTranscribeModel = ""))
+                        keyDraft = ""
+                    }) { Text("Remove backup") }
+                }
+            }
+        }
+    }
+}
+
+/** Deepgram key and model, for transcription. */
+@Composable
+fun DeepgramCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
+    var keyDraft by remember { mutableStateOf("") }
+    var model by remember(settings.deepgramModel) { mutableStateOf(settings.deepgramModel) }
+    val hasKey = settings.deepgramApiKey.isNotBlank()
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Deepgram (transcription)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Speech-to-text only. Gets the re-encoded audio copy at api.deepgram.com when it's your transcription service or a backup for it. Deepgram's terms apply.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                if (hasKey) "API key saved (ends ${settings.deepgramApiKey.takeLast(4)}), encrypted with your vault key." else "No Deepgram key yet.",
+                style = MaterialTheme.typography.labelMedium
+            )
+            OutlinedTextField(
+                value = keyDraft,
+                onValueChange = { keyDraft = it.trim() },
+                label = { Text(if (hasKey) "Replace API key" else "Deepgram API key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = model,
+                onValueChange = { model = it.trim() },
+                label = { Text("Model") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        onSave(settings.copy(
+                            deepgramApiKey = keyDraft.ifBlank { settings.deepgramApiKey },
+                            deepgramModel = model.ifBlank { AiSettings.DEFAULT_DEEPGRAM_MODEL }
+                        ))
+                        keyDraft = ""
+                    },
+                    enabled = keyDraft.isNotBlank() || model != settings.deepgramModel
+                ) { Text("Save") }
+                if (hasKey) {
+                    OutlinedButton(onClick = { onSave(settings.copy(deepgramApiKey = "")); keyDraft = "" }) { Text("Remove key") }
                 }
             }
         }
