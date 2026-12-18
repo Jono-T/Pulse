@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -259,7 +261,16 @@ private fun PulseUnlockedApp(
     val selectedContext by vaultVm.selectedContextFilter.collectAsStateWithLifecycle()
     val pagingItems = vaultVm.pagedHistory.collectAsLazyPagingItems()
 
-    var currentTab by remember { mutableStateOf(PulseTab.OVERVIEW) }
+    var currentTab by rememberSaveable { mutableStateOf(PulseTab.OVERVIEW) }
+    // Tabs visited before the current one, so system Back walks back through them instead of
+    // closing the app (closing it also locks the vault, which made Back feel destructive).
+    val tabHistory = remember { mutableStateListOf<PulseTab>() }
+    fun goToTab(tab: PulseTab) {
+        if (tab == currentTab) return
+        tabHistory.remove(tab)
+        tabHistory.add(currentTab)
+        currentTab = tab
+    }
     var showComposer by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<EntryWithDetails?>(null) }
     var viewingEntry by remember { mutableStateOf<EntryWithDetails?>(null) }
@@ -268,6 +279,7 @@ private fun PulseUnlockedApp(
         if (settings.isEdgeModeHidden && currentTab == PulseTab.EDGE) {
             currentTab = PulseTab.OVERVIEW
         }
+        if (settings.isEdgeModeHidden) tabHistory.remove(PulseTab.EDGE)
     }
 
     LaunchedEffect(vaultMsg) {
@@ -317,6 +329,12 @@ private fun PulseUnlockedApp(
         return
     }
 
+    // Back: previous tab first, then Overview, and only then the default (leave the app).
+    BackHandler(enabled = currentTab != PulseTab.OVERVIEW || tabHistory.isNotEmpty()) {
+        currentTab = tabHistory.removeLastOrNull() ?: PulseTab.OVERVIEW
+        if (currentTab == PulseTab.OVERVIEW) tabHistory.clear()
+    }
+
     val visibleTabs = remember(settings.isEdgeModeHidden) {
         if (settings.isEdgeModeHidden) {
             listOf(PulseTab.OVERVIEW, PulseTab.HISTORY, PulseTab.INSIGHTS, PulseTab.SETTINGS)
@@ -349,7 +367,7 @@ private fun PulseUnlockedApp(
                         visibleTabs.forEach { tab ->
                             NavigationBarItem(
                                 selected = currentTab == tab,
-                                onClick = { currentTab = tab },
+                                onClick = { goToTab(tab) },
                                 icon = { TabIcon(tab) },
                                 label = { Text(tab.label) }
                             )
@@ -368,7 +386,7 @@ private fun PulseUnlockedApp(
                         visibleTabs.forEach { tab ->
                             NavigationRailItem(
                                 selected = currentTab == tab,
-                                onClick = { currentTab = tab },
+                                onClick = { goToTab(tab) },
                                 icon = { TabIcon(tab) },
                                 label = { Text(tab.label) }
                             )
@@ -388,7 +406,7 @@ private fun PulseUnlockedApp(
                             promptExportBanner = promptExportBanner,
                             pendingCheckpoint = pendingCheckpoint,
                             onDismissRecoveryBanner = { vaultVm.dismissRecoveryCodeBanner() },
-                            onGoToExport = { currentTab = PulseTab.SETTINGS },
+                            onGoToExport = { goToTab(PulseTab.SETTINGS) },
                             onResumeCheckpoint = { cp ->
                                 vaultVm.clearPendingCheckpointBanner()
                                 edgeVm.resumeCheckpointedSession(cp, settings)
