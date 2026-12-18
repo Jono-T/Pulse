@@ -118,8 +118,12 @@ class KeyHierarchySession(
         } catch (e: Exception) {
             if (e.message?.contains("invalidated", ignoreCase = true) == true) {
                 UnlockOutcome.KeyInvalidated
+            } else if (e is android.security.keystore.UserNotAuthenticatedException ||
+                e.cause is android.security.keystore.UserNotAuthenticatedException
+            ) {
+                UnlockOutcome.Failed(KeystoreManager.DEVICE_LOCKED_MESSAGE)
             } else {
-                UnlockOutcome.Failed(e.message ?: "Unlock failed")
+                UnlockOutcome.Failed("${e.message ?: "Unlock failed"} (${e.javaClass.simpleName})")
             }
         } finally {
             keystoreSecret?.fill(0)

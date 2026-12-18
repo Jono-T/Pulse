@@ -6,6 +6,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.UserNotAuthenticatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import androidx.biometric.BiometricManager
@@ -42,6 +43,17 @@ data class KeystoreSecurityStatus(
 class KeystoreManager(private val context: Context) {
 
     companion object {
+        /**
+         * The vault key is created with setUnlockedDeviceRequired(true), so Android refuses to
+         * start using it (UserNotAuthenticatedException, "User not authenticated") while it
+         * considers the phone locked. That includes a phone kept unlocked by Smart Lock / Extend
+         * Unlock or opened with a non-Class 3 face unlock. A real screen-lock unlock fixes it.
+         */
+        const val DEVICE_LOCKED_MESSAGE =
+            "Android is treating your phone as locked, so it won't release the vault key yet. " +
+                "This happens when the phone was unlocked by Smart Lock or a basic face unlock. " +
+                "Lock the screen, unlock it with your fingerprint, PIN, pattern or password, then tap Unlock."
+
         const val KEY_ALIAS = "pulse_wrap"
         const val KEY_ALIAS_ALT = "pulse_wrap_b"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -139,8 +151,10 @@ class KeystoreManager(private val context: Context) {
             CipherInitResult.Ready(cipher)
         } catch (e: KeyPermanentlyInvalidatedException) {
             CipherInitResult.KeyInvalidated
+        } catch (e: UserNotAuthenticatedException) {
+            CipherInitResult.Error(DEVICE_LOCKED_MESSAGE)
         } catch (e: Exception) {
-            CipherInitResult.Error(e.message ?: "Keystore encryption init failed")
+            CipherInitResult.Error(describeKeystoreError(e, "Keystore encryption init failed"))
         }
     }
 
@@ -153,12 +167,14 @@ class KeystoreManager(private val context: Context) {
             CipherInitResult.Ready(cipher)
         } catch (e: KeyPermanentlyInvalidatedException) {
             CipherInitResult.KeyInvalidated
+        } catch (e: UserNotAuthenticatedException) {
+            CipherInitResult.Error(DEVICE_LOCKED_MESSAGE)
         } catch (e: Exception) {
             val msg = e.message ?: ""
             if (msg.contains("invalidated", ignoreCase = true) || msg.contains("permanently", ignoreCase = true)) {
                 CipherInitResult.KeyInvalidated
             } else {
-                CipherInitResult.Error(msg.ifEmpty { "Keystore decrypt init failed" })
+                CipherInitResult.Error(describeKeystoreError(e, "Keystore decrypt init failed"))
             }
         }
     }
@@ -186,4 +202,7 @@ class KeystoreManager(private val context: Context) {
             KeystoreSecurityStatus(false, false, false, authOk)
         }
     }
+
+    private fun describeKeystoreError(e: Exception, fallback: String): String =
+        "${e.message?.takeIf { it.isNotBlank() } ?: fallback} (${e.javaClass.simpleName})"
 }
