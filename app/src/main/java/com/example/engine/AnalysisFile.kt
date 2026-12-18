@@ -34,6 +34,7 @@ import kotlinx.serialization.json.put
  * ```
  * phase: "build" (keep going), "rest" (stop / hands off) or "hold" (stay still at the edge).
  * intensity: 0 = slowest, 1 = fastest. Or give "bpm" (strokes per minute, 45 to 150) instead.
+ * rhythm (optional, build parts): "steady", "speed_up", "wave", "stairs" or "tease".
  */
 object AnalysisFile {
 
@@ -104,7 +105,10 @@ object AnalysisFile {
             val intensity = (o["intensity"] as? JsonPrimitive)?.doubleOrNull?.toFloat()
                 ?: bpm?.let { ((it - AudioSyncPlanner.MIN_STROKE_BPM) / (AudioSyncPlanner.MAX_STROKE_BPM - AudioSyncPlanner.MIN_STROKE_BPM)).toFloat() }
                 ?: 0.4f
-            AiPaceSegment(start, end, phase, intensity.coerceIn(0f, 1f), (o["note"] as? JsonPrimitive)?.content.orEmpty())
+            AiPaceSegment(
+                start, end, phase, intensity.coerceIn(0f, 1f), (o["note"] as? JsonPrimitive)?.content.orEmpty(),
+                PaceRhythm.clean((o["rhythm"] as? JsonPrimitive)?.content)
+            )
         }
         val pace = AiPacePlan.normalize(rawPace, durationMillis)
         if (rawPace.size > pace.size) warnings += "${rawPace.size - pace.size} pace part(s) were shorter than 2 seconds, overlapped, or ran past the end, and were skipped."
@@ -235,6 +239,7 @@ object AnalysisFile {
                     add(buildJsonObject {
                         put("start", formatClock(p.start_ms)); put("end", formatClock(p.end_ms))
                         put("phase", p.phase); put("intensity", (p.intensity * 100).toInt() / 100.0); put("note", p.note)
+                        if (p.rhythm.isNotBlank()) put("rhythm", p.rhythm)
                     })
                 }
             })

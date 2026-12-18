@@ -553,6 +553,14 @@ private fun PulseUnlockedApp(
                             onRedoAudio = { edgeVm.redoAudioAnalysis() },
                             onImportAnalysis = { file, track, name -> edgeVm.importAnalysis(file, track, name) },
                             onImportPacingText = { text, track, name -> edgeVm.importPacingText(text, track, name) },
+                            pacingEditor = remember(edgeVm) {
+                                com.example.ui.edge.PacingEditorHooks(
+                                    onSave = edgeVm::saveEditedPacing,
+                                    onPreviewAt = edgeVm::previewTrackAt,
+                                    onPausePreview = edgeVm::pauseTrackPreview,
+                                    previewPosition = edgeVm::trackPreviewPosition
+                                )
+                            },
                             onExportAnalysis = { edgeVm.exportAnalysis(it) }
                         )
                         PulseTab.INSIGHTS -> InsightsScreen(

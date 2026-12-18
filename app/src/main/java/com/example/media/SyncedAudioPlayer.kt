@@ -49,6 +49,11 @@ class SyncedAudioPlayer(private val context: Context) {
         }
     }
 
+    /** Where the track is now, or null when nothing is loaded. */
+    fun positionMillis(): Long? = runCatching { player?.currentPosition?.toLong() }.getOrNull()
+
+    val isPlaying: Boolean get() = runCatching { player?.isPlaying == true }.getOrDefault(false)
+
     fun pause() {
         runCatching { player?.takeIf { it.isPlaying }?.pause() }
     }

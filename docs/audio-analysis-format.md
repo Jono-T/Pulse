@@ -52,6 +52,7 @@ start,end,phase,intensity,note
 | `transcript[].text` | What is said. Pulse reads spoken cues from it ("stop", "faster", countdowns…). |
 | `pace[].phase` | `build` (keep going), `rest` (stop / hands off) or `hold` (stay still at the edge). |
 | `pace[].intensity` | 0 (slowest) to 1 (fastest). Or give `bpm` (strokes per minute, 45 to 150) instead. |
+| `pace[].rhythm` | Optional, for build parts. `steady` (one even pace), `speed_up` (climbs to the intensity), `wave` (rises and falls), `stairs` (steps up) or `tease` (bursts with stops). Leave it out for auto, which eases up from the part before. |
 | `pace[].note` | Optional, shown during the session (up to 60 characters). |
 
 You need a transcript, a pace plan, or both.
