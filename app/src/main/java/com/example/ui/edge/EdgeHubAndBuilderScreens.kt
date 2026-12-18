@@ -65,7 +65,8 @@ fun EdgeModeHubScreen(
     onRedoAudio: () -> Unit = {},
     onImportAnalysis: (android.net.Uri, android.net.Uri?, String?) -> Unit = { _, _, _ -> },
     onExportAnalysis: (android.net.Uri) -> Unit = {},
-    onImportPacingText: (String, android.net.Uri?, String?) -> Unit = { _, _, _ -> }
+    onImportPacingText: (String, android.net.Uri?, String?) -> Unit = { _, _, _ -> },
+    pacingEditor: PacingEditorHooks = PacingEditorHooks()
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
@@ -103,7 +104,8 @@ fun EdgeModeHubScreen(
                 onRedoAudio = onRedoAudio,
                 onImportAnalysis = onImportAnalysis,
                 onExportAnalysis = onExportAnalysis,
-                onImportPacingText = onImportPacingText
+                onImportPacingText = onImportPacingText,
+                pacingEditor = pacingEditor
             )
             1 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
                 onStartGuided(preset, TempoPattern.CONSTANT, 5, odds, false, proto, null)
@@ -152,7 +154,8 @@ private fun EdgeTrainTab(
     onRedoAudio: () -> Unit,
     onImportAnalysis: (android.net.Uri, android.net.Uri?, String?) -> Unit,
     onExportAnalysis: (android.net.Uri) -> Unit,
-    onImportPacingText: (String, android.net.Uri?, String?) -> Unit
+    onImportPacingText: (String, android.net.Uri?, String?) -> Unit,
+    pacingEditor: PacingEditorHooks
 ) {
     var useOdds by remember { mutableStateOf(false) }
     var oddsPercent by remember { mutableIntStateOf(30) }
@@ -243,7 +246,11 @@ private fun EdgeTrainTab(
                 onRedo = onRedoAudio,
                 onImport = onImportAnalysis,
                 onExport = onExportAnalysis,
-                onImportText = onImportPacingText
+                onImportText = onImportPacingText,
+                onSaveEditedPacing = pacingEditor.onSave,
+                onPreviewAt = pacingEditor.onPreviewAt,
+                onPausePreview = pacingEditor.onPausePreview,
+                previewPosition = pacingEditor.previewPosition
             )
         }
 

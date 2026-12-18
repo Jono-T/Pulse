@@ -321,9 +321,54 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             steps = planned,
             paceCurve = paceCurve(planned),
             transcriptBy = AudioAnalysisRecord.SOURCE_IMPORTED,
-            fromSaved = fromSaved
+            fromSaved = fromSaved,
+            ownPace = pace
         )
     }
+
+    /**
+     * Saves pacing edited in the app for the current track, replacing whatever was saved for it.
+     * It's kept with the audio file (matched by content) like imported pacing, and used as is.
+     */
+    fun saveEditedPacing(parts: List<AiPaceSegment>) {
+        val uri = audioSyncUri ?: return
+        val ready = _audioSync.value as? AudioSyncUiState.Ready ?: return
+        val pace = AiPacePlan.normalize(parts, ready.durationMillis)
+        if (pace.isEmpty()) {
+            _edgeActionMessage.value = "Nothing to save."
+            return
+        }
+        val record = AudioAnalysisRecord(
+            trackName = audioSyncTrackDisplayName ?: ready.trackName,
+            durationMillis = ready.durationMillis,
+            savedAtMillis = System.currentTimeMillis(),
+            transcriptSource = AudioAnalysisRecord.SOURCE_IMPORTED,
+            transcript = lastAudioRecord?.transcript.orEmpty(),
+            pace = pace,
+            paceModel = "your edits"
+        )
+        showOwnPacing(record, fromSaved = false)
+        viewModelScope.launch {
+            val ok = runCatching { analysisCache.save(analysisCache.fingerprint(uri), record) }.isSuccess
+            _edgeActionMessage.value = if (ok) "Pacing saved for this track." else "Pacing updated, but couldn't save it for next time."
+        }
+    }
+
+    /** Plays the current track from [positionMs] so you can hear a spot while editing its pacing. */
+    fun previewTrackAt(positionMs: Long) {
+        val uri = audioSyncUri ?: return
+        if (isAudioSyncActive()) return
+        if (syncedPlayer.load(uri)) syncedPlayer.playFrom(positionMs)
+        else _edgeActionMessage.value = "Couldn't play that audio file."
+    }
+
+    fun pauseTrackPreview() {
+        if (!isAudioSyncActive()) syncedPlayer.pause()
+    }
+
+    /** The preview's position while it plays, else null. */
+    fun trackPreviewPosition(): Long? =
+        if (!isAudioSyncActive() && syncedPlayer.isPlaying) syncedPlayer.positionMillis() else null
 
     private fun paceCurve(planned: List<PlannedStep>): List<Pair<Long, Float>> {
         var t0 = 0L

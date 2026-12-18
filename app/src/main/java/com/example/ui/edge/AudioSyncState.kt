@@ -22,7 +22,9 @@ sealed interface AudioSyncUiState {
         /** "phone" or "gemini", or null if there was no transcript. */
         val transcriptBy: String? = null,
         /** True if this came from a saved analysis rather than a fresh one. */
-        val fromSaved: Boolean = false
+        val fromSaved: Boolean = false,
+        /** Your own (imported or edited) pace plan, when that's what this is. The editor starts from it. */
+        val ownPace: List<com.example.engine.AiPaceSegment>? = null
     ) : AudioSyncUiState
     data class Error(val message: String) : AudioSyncUiState
 }

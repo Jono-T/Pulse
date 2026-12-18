@@ -14,7 +14,12 @@ data class AiPaceSegment(
     /** 0 = very slow and gentle, 1 = as fast and intense as the scene gets. */
     val intensity: Float,
     /** Short, neutral description of what's happening, shown during the session. */
-    val note: String = ""
+    val note: String = "",
+    /**
+     * How the pace moves inside a build part: "" (auto), "steady", "speed_up", "wave",
+     * "stairs" or "tease". See [PaceRhythm].
+     */
+    val rhythm: String = ""
 )
 
 @Serializable
@@ -59,7 +64,8 @@ object AiPacePlan {
                 end_ms = end,
                 phase = phase,
                 intensity = s.intensity.takeIf { !it.isNaN() }?.coerceIn(0f, 1f) ?: 0.4f,
-                note = s.note.replace(Regex("\\s+"), " ").trim().take(60)
+                note = s.note.replace(Regex("\\s+"), " ").trim().take(60),
+                rhythm = PaceRhythm.clean(s.rhythm)
             )
             cursor = end
         }
@@ -93,9 +99,20 @@ object AiPacePlan {
                 "rest" -> FlattenedStep(SessionPhase.REST, dur, TempoPattern.CONSTANT, bpm, bpm, HapticStyle.SUBTLE)
                 "hold" -> FlattenedStep(SessionPhase.HOLD, dur, TempoPattern.CONSTANT, bpm, bpm, haptic)
                 else -> {
-                    val from = prevBpm
-                    if (from != null && bpm - from >= 10) FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.RAMP, from, bpm, haptic)
-                    else FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.CONSTANT, bpm, bpm, haptic)
+                    val low = AudioSyncPlanner.speechBpm((seg.intensity - 0.35f).coerceAtLeast(0f))
+                        .coerceIn(AudioSyncPlanner.MIN_STROKE_BPM, bpm)
+                    when (seg.rhythm) {
+                        PaceRhythm.STEADY -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.CONSTANT, bpm, bpm, haptic)
+                        PaceRhythm.SPEED_UP -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.RAMP, minOf(prevBpm ?: low, low), bpm, haptic)
+                        PaceRhythm.WAVE -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.WAVE, low, bpm, haptic)
+                        PaceRhythm.STAIRS -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.STAIRCASE, low, bpm, haptic)
+                        PaceRhythm.TEASE -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.TEASE, bpm, bpm, haptic)
+                        else -> {
+                            val from = prevBpm
+                            if (from != null && bpm - from >= 10) FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.RAMP, from, bpm, haptic)
+                            else FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.CONSTANT, bpm, bpm, haptic)
+                        }
+                    }
                 }
             }
             out += PlannedStep(step, seg.note.ifBlank { null })

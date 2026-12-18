@@ -43,8 +43,13 @@ fun AudioSyncCard(
     onRedo: () -> Unit = {},
     onImport: (file: Uri, track: Uri?, trackName: String?) -> Unit = { _, _, _ -> },
     onExport: (Uri) -> Unit = {},
-    onImportText: (text: String, track: Uri?, trackName: String?) -> Unit = { _, _, _ -> }
+    onImportText: (text: String, track: Uri?, trackName: String?) -> Unit = { _, _, _ -> },
+    onSaveEditedPacing: (List<com.example.engine.AiPaceSegment>) -> Unit = {},
+    onPreviewAt: (Long) -> Unit = {},
+    onPausePreview: () -> Unit = {},
+    previewPosition: () -> Long? = { null }
 ) {
+    var showEditor by remember { mutableStateOf(false) }
     // Track picked for "Use my own pacing" (null = the current track), and whether the paste dialog is open.
     var ownTrack by remember { mutableStateOf<Pair<Uri, String>?>(null) }
     var pickingOwn by remember { mutableStateOf(false) }
@@ -165,6 +170,23 @@ fun AudioSyncCard(
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     PacePreview(state.paceCurve, state.durationMillis)
+                    OutlinedButton(
+                        onClick = { showEditor = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("edit_pacing_button")
+                    ) { Text("Edit pacing") }
+                    if (showEditor) {
+                        PacingEditorDialog(
+                            trackName = state.trackName,
+                            durationMillis = state.durationMillis,
+                            ownPace = state.ownPace,
+                            steps = state.steps.map { it.step },
+                            onSave = onSaveEditedPacing,
+                            onDismiss = { showEditor = false },
+                            onPlayFrom = onPreviewAt,
+                            onPausePlayback = onPausePreview,
+                            playbackPosition = previewPosition
+                        )
+                    }
                     Button(onClick = onStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start_audio_sync_button")) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
