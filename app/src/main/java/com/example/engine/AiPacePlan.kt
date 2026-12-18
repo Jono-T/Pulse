@@ -38,6 +38,11 @@ object AiPacePlan {
         val body = text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         val raw = runCatching { json.decodeFromString(AiPaceTimeline.serializer(), body).segments }
             .getOrElse { return emptyList() }
+        return normalize(raw, durationMillis)
+    }
+
+    /** Sorts, trims overlaps, drops tiny pieces and cleans phase names, intensity and notes. */
+    fun normalize(raw: List<AiPaceSegment>, durationMillis: Long): List<AiPaceSegment> {
         val out = ArrayList<AiPaceSegment>()
         var cursor = 0L
         for (s in raw.sortedBy { it.start_ms }) {

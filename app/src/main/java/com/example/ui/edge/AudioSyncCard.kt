@@ -9,7 +9,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.font.FontFamily
+import com.example.engine.AnalysisFile
+import com.example.ui.components.copySensitiveTextToClipboard
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -32,7 +41,9 @@ fun AudioSyncCard(
     onPick: (Uri, String) -> Unit,
     onClear: () -> Unit,
     onStart: () -> Unit,
-    onRedo: () -> Unit = {}
+    onRedo: () -> Unit = {},
+    onImport: (Uri) -> Unit = {},
+    onExport: (Uri) -> Unit = {}
 ) {
     val context = LocalContext.current
     val suppressNextStopLock = LocalSuppressNextStopLock.current
@@ -46,6 +57,10 @@ fun AudioSyncCard(
             onPick(uri, name)
         }
     }
+    var showFormat by remember { mutableStateOf(false) }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onImport(uri) }
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> if (uri != null) onExport(uri) }
+    if (showFormat) AnalysisFormatDialog(onDismiss = { showFormat = false })
     val launchPicker = {
         suppressNextStopLock()
         picker.launch(arrayOf("audio/*"))
@@ -100,6 +115,7 @@ fun AudioSyncCard(
                             "phone" -> "Transcribed on the phone"
                             "backup" -> "Transcribed by the backup AI"
                             "deepgram" -> "Transcribed by Deepgram"
+                            "imported" -> "From your imported file"
                             else -> null
                         },
                         if (state.fromSaved) "saved result, nothing re-sent" else null
@@ -120,6 +136,17 @@ fun AudioSyncCard(
                         TextButton(onClick = launchPicker) { Text("Change track") }
                         TextButton(onClick = onRedo) { Text("Redo analysis") }
                         TextButton(onClick = onClear) { Text("Clear") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            suppressNextStopLock()
+                            importer.launch(arrayOf("application/json", "text/plain", "application/x-subrip", "text/vtt", "application/octet-stream"))
+                        }) { Text("Import analysis") }
+                        TextButton(onClick = {
+                            suppressNextStopLock()
+                            exporter.launch(state.trackName.substringBeforeLast('.') + "-analysis.json")
+                        }) { Text("Export") }
+                        TextButton(onClick = { showFormat = true }) { Text("File format") }
                     }
                 }
             }
@@ -148,3 +175,57 @@ private fun PacePreview(curve: List<Pair<Long, Float>>, durationMillis: Long) {
         drawPath(path, line, style = Stroke(width = 4f))
     }
 }
+
+/** Explains the import file format and offers a ready-made prompt to give any AI. */
+@Composable
+private fun AnalysisFormatDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Analysis file format") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Import a transcript, a pace plan, or both for the track you've picked. Pulse reads:",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text("• Pulse JSON (below), from Export or made by you or an AI\n• Subtitle files (.srt or .vtt), used as the transcript", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    FORMAT_EXAMPLE,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                )
+                Text(
+                    "Times are seconds (12.5) or m:ss (1:23.5). phase is build (keep going), rest (stop) or hold (stay still at the edge). intensity runs from 0 (slowest) to 1 (fastest), or give bpm (45 to 150) instead. Parts of the track the pace plan doesn't cover follow the voice. With only a transcript, Pulse plans the pace from it as usual.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Exported files aren't encrypted, so keep them somewhere private.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { copySensitiveTextToClipboard(context, "Pulse AI prompt", AnalysisFile.AI_PROMPT) }) { Text("Copy AI prompt") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+private const val FORMAT_EXAMPLE = """{
+  "format": "pulse-audio-analysis",
+  "version": 1,
+  "transcript": [
+    { "start": "0:00", "end": "0:04.2",
+      "text": "Take it slow." }
+  ],
+  "pace": [
+    { "start": "0:00", "end": "0:45",
+      "phase": "build", "intensity": 0.3,
+      "note": "slow tease" },
+    { "start": "0:45", "end": "1:00",
+      "phase": "rest", "note": "told to stop" },
+    { "start": "1:00", "end": "1:30",
+      "phase": "build", "bpm": 120 }
+  ]
+}"""
