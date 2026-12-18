@@ -407,18 +407,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _justGeneratedRecoveryCode.value = null
     }
 
-    fun dismissCheckpointedSessionAsEnded() {
-        val cp = _pendingCheckpointedSession.value ?: return
-        _pendingCheckpointedSession.value = null
-        viewModelScope.launch {
-            val db = repository.ensureSeeded()
-            val row = db.edgeDao().getSessionById(cp.sessionId)
-            if (row != null) {
-                db.edgeDao().upsertSession(row.copy(isCheckpointedActive = false, checkpointJson = null))
-            }
-        }
-    }
-
     fun clearPendingCheckpointBanner() {
         _pendingCheckpointedSession.value = null
     }

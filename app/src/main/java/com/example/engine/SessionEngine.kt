@@ -80,6 +80,18 @@ class SessionEngine(
         return copy
     }
 
+    /** Events not yet written to the database, oldest first. Pair with [acknowledgeEvents]. */
+    fun peekPendingEvents(): List<LoggedEdgeEvent> = pendingEventBuffer.toList()
+
+    /**
+     * Drops the oldest [count] pending events once they are safely stored. Events recorded
+     * after the peek stay queued, so a failed write never loses anything.
+     */
+    fun acknowledgeEvents(count: Int) {
+        val n = count.coerceIn(0, pendingEventBuffer.size)
+        if (n > 0) pendingEventBuffer.subList(0, n).clear()
+    }
+
     fun startFreeSession(
         finishOddsPercent: Int = -1,
         oddsHidden: Boolean = false,
@@ -237,7 +249,7 @@ class SessionEngine(
         deck = if (cards.isEmpty()) null else ChallengeDeck(cards.map { DeckCard(it.first, it.second) }, random)
         // Finish Decision is rolled now and kept hidden; stopping early or late can't change it.
         lockedFinishRoll = if (finishOdds >= 0) FinishDecision.lockRoll(random) else null
-        maxSessionMillis = maxMinutes.coerceIn(5, 180) * 60L * 1000L
+        maxSessionMillis = (maxMinutes * 60_000L).coerceIn(MIN_SESSION_CAP_MS, MAX_SESSION_CAP_MS)
         breakNudgesEnabled = breakNudges
         nextBreakNudgeMillis = if (breakNudges) BREAK_NUDGE_INTERVAL_MS else Long.MAX_VALUE
         lastTickMonoMillis = clock.elapsedRealtime()
@@ -503,6 +515,8 @@ class SessionEngine(
         advanceTime()
         if (state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.IDLE) return state
         val clamped = level.coerceIn(0, 10)
+        // A slider drag reports the same value many times; only real changes are samples.
+        if (clamped == state.currentArousal && state.arousalTrace.isNotEmpty()) return state
         val trace = (state.arousalTrace + (state.totalActiveMillis to clamped)).takeLast(180)
         recordEvent("AROUSAL_SAMPLE", arousalLevel = clamped)
         state = state.copy(
@@ -594,7 +608,8 @@ class SessionEngine(
         lockedFinishRoll = lockedFinishRoll,
         deckCards = deck?.cards ?: emptyList(),
         deckRemaining = deck?.remaining() ?: emptyList(),
-        breakNudgesEnabled = breakNudgesEnabled
+        breakNudgesEnabled = breakNudgesEnabled,
+        maxSessionMillis = maxSessionMillis
     )
 
     /**
@@ -616,6 +631,7 @@ class SessionEngine(
         approachCueMillis = coach?.let { (it.medianTimeToEdgeSec * 0.85 * 1000L).toLong() }
         targetBuildSec = ((steps.firstOrNull { it.phase == SessionPhase.BUILD }?.durationMillis ?: 90_000L) / 1000L).toInt()
         breakNudgesEnabled = cp.breakNudgesEnabled
+        maxSessionMillis = cp.maxSessionMillis.coerceIn(MIN_SESSION_CAP_MS, MAX_SESSION_CAP_MS)
         nextBreakNudgeMillis = if (cp.breakNudgesEnabled) {
             ((cp.accumulatedActiveMillis / BREAK_NUDGE_INTERVAL_MS) + 1) * BREAK_NUDGE_INTERVAL_MS
         } else {
@@ -689,6 +705,8 @@ class SessionEngine(
 
     private companion object {
         const val BREAK_NUDGE_INTERVAL_MS = 20L * 60L * 1000L
+        const val MIN_SESSION_CAP_MS = 5L * 60L * 1000L
+        const val MAX_SESSION_CAP_MS = 180L * 60L * 1000L
         const val AROUSAL_GATE_LEVEL = 3
         const val MIN_WAKE_MS = 50L
     }

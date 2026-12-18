@@ -45,6 +45,24 @@ object RoutineGraph {
         return issues
     }
 
+    const val MAX_NAME_CHARS = 60
+    const val MAX_DESCRIPTION_CHARS = 280
+    const val MAX_ROUTINE_FILE_BYTES = 256 * 1024
+
+    /**
+     * Checks a routine coming from a `.pulseroutine` file or the Custom Builder before it is
+     * saved. Names are trimmed and length-capped; a routine that fails [validate] is refused
+     * with its problems, so nothing unrunnable reaches the routine list.
+     */
+    fun sanitize(payload: RoutineExportPayload): Result<RoutineExportPayload> {
+        val issues = validate(payload.blocks)
+        if (issues.isNotEmpty()) return Result.failure(IllegalArgumentException(issues.joinToString("; ")))
+        val name = payload.name.trim().take(MAX_NAME_CHARS).ifBlank { "Imported routine" }
+        return Result.success(
+            payload.copy(name = name, description = payload.description.trim().take(MAX_DESCRIPTION_CHARS))
+        )
+    }
+
     fun flatten(blocks: List<RoutineBlock>, random: RandomSource): List<FlattenedStep> {
         val out = ArrayList<FlattenedStep>()
         expand(blocks, random, depth = 1, out = out)

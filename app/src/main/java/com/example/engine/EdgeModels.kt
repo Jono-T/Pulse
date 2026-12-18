@@ -180,5 +180,7 @@ data class SessionCheckpoint(
     val lockedFinishRoll: Int? = null,
     val deckCards: List<DeckCard> = emptyList(),
     val deckRemaining: List<DeckCard> = emptyList(),
-    val breakNudgesEnabled: Boolean = true
+    val breakNudgesEnabled: Boolean = true,
+    // Added in Phase 4: the session cap survives a crash. Old checkpoints fall back to 60 min.
+    val maxSessionMillis: Long = 60L * 60L * 1000L
 )

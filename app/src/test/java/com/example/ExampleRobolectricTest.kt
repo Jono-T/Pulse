@@ -30,9 +30,20 @@ class ExampleRobolectricTest {
 
   @Test
   fun `mainActivity launches cleanly on API 36 without SecurityException`() {
+    // Install-time permissions are granted on a device but not by Robolectric's default shadow.
+    org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+      .grantPermissions(android.Manifest.permission.HIDE_OVERLAY_WINDOWS)
     val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
     val activity = controller.get()
     org.junit.Assert.assertNotNull(activity)
+    assertTrue("Touches under overlays must be filtered", activity.window.decorView.filterTouchesWhenObscured)
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun `mainActivity still launches if the overlay permission is missing`() {
+    val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+    org.junit.Assert.assertNotNull(controller.get())
     controller.pause().stop().destroy()
   }
 }

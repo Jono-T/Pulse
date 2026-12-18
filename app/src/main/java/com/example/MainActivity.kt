@@ -1,5 +1,7 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -89,8 +91,13 @@ class MainActivity : FragmentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(true)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            window.setHideOverlayWindows(true) // needs HIDE_OVERLAY_WINDOWS (normal permission)
+        // HIDE_OVERLAY_WINDOWS is a normal (install-time) permission, so it is granted on real
+        // devices; the window throws SecurityException if it isn't, so check first rather than
+        // crash at launch (as happens under Robolectric, which doesn't grant it by default).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.HIDE_OVERLAY_WINDOWS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            window.setHideOverlayWindows(true)
         }
         window.decorView.apply {
             filterTouchesWhenObscured = true
@@ -191,7 +198,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val volEnabled = vaultVm.featureSettings.value.enableVolumeButtonInput
-        if (edgeVm.handleHardwareKeyDown(keyCode, volEnabled)) {
+        if (edgeVm.handleHardwareKeyDown(keyCode, volEnabled, isRepeat = (event?.repeatCount ?: 0) > 0)) {
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -385,7 +392,12 @@ private fun PulseUnlockedApp(
                                 vaultVm.clearPendingCheckpointBanner()
                                 edgeVm.resumeCheckpointedSession(cp, settings)
                             },
-                            onDiscardCheckpoint = { vaultVm.dismissCheckpointedSessionAsEnded() },
+                            onDiscardCheckpoint = {
+                                pendingCheckpoint?.let { cp ->
+                                    vaultVm.clearPendingCheckpointBanner()
+                                    edgeVm.endInterruptedSession(cp)
+                                }
+                            },
                             onStartPinnedRoutine = { r -> edgeVm.startRoutineSession(r, cards, -1, false, false, settings) },
                             onOpenComposer = {
                                 editingEntry = null

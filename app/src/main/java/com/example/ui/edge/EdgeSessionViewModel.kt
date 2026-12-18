@@ -72,13 +72,29 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private var activeApproachCueEnabled: Boolean = true
     private var sessionStartedWallMillis: Long = 0L
     private var lastPhaseObserved: SessionPhase = SessionPhase.IDLE
-    private var engineLoopJob: Job? = null
-    private var timerLoopJob: Job? = null
+    private var sessionLoopJob: Job? = null
     private var checkpointLoopJob: Job? = null
+    private var lastLayoutKey: SessionLiveState? = null
+    private var lastWrittenCheckpoint: SessionCheckpoint? = null
+
+    /** Read by the haptics coroutine on another thread, so it never touches the engine. */
+    @Volatile
+    private var liveTempoBpm: Int = 0
 
     init {
         app.keySession.registerPreLockCallback {
             flushAndPauseOnLockSync()
+        }
+        // Headphones coming back mid-session restart the chosen ambient bed; unplugging
+        // already stops it inside CueController.
+        viewModelScope.launch {
+            cueController.headphonesConnected.collect { connected ->
+                if (connected && _isSessionScreenOpen.value && _ambientSound.value != AmbientSoundType.NONE &&
+                    _sessionState.value.phase.let { it != SessionPhase.PAUSED && it != SessionPhase.COMPLETE }
+                ) {
+                    cueController.startAmbient(_ambientSound.value)
+                }
+            }
         }
     }
 
@@ -207,6 +223,38 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * "Save as Ended" on the interrupted-session banner. The checkpoint is replayed into a
+     * separate engine and stopped there, so the saved session gets a real score, Finish
+     * Decision, journal entry and rollups, the same as a session ended normally.
+     */
+    fun endInterruptedSession(cp: SessionCheckpoint, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = runCatching {
+                val db = repository.ensureSeeded()
+                val pastEvents = db.edgeDao().getEventsForSession(cp.sessionId).map {
+                    LoggedEdgeEvent(it.type, it.elapsedMillis, it.arousalLevel, it.payload)
+                }
+                val replay = SessionEngine()
+                replay.restoreFromCheckpoint(cp, pastEvents, repository.getCoachSnapshot())
+                val done = replay.stopAndEvaluateDecision()
+                repository.finalizeEdgeSession(
+                    liveState = done,
+                    remainingEvents = replay.drainPendingEvents(),
+                    startedAtWallMillis = cp.startedAtWallMillis,
+                    programLevelId = cp.programLevelId,
+                    routineTemplateId = cp.routineTemplateId,
+                    focusScore = null,
+                    distractionLevel = null,
+                    techniqueLabel = null,
+                    notes = ""
+                )
+            }.isSuccess
+            if (!ok) _edgeActionMessage.value = "Couldn't save the interrupted session."
+            onDone(ok)
+        }
+    }
+
     private fun prepareAudioAndDisplay(settings: VaultFeatureSettingsEntity) {
         activeApproachCueEnabled = settings.enableApproachCue
         _isBlackoutMode.value = settings.blackoutByDefault
@@ -219,22 +267,24 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun onSessionStarted(st: SessionLiveState, hapticStyle: HapticStyle) {
         activeHapticStyle = hapticStyle
-        _sessionState.value = st
-        _visibleElapsedSec.value = st.totalActiveMillis / 1000L
-        _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
+        lastWrittenCheckpoint = null
+        publish(st, force = true)
         _isSessionScreenOpen.value = true
         lastPhaseObserved = st.phase
         cueController.triggerPhaseCue(st.phase, hapticStyle, _audioCuesEnabled.value)
         startLoops(hapticStyle)
     }
 
+    /**
+     * One coroutine drives the session: it advances the engine, then sleeps until the next
+     * whole second or the next engine boundary, whichever is first. While paused it stops,
+     * and [onResumeTap] starts it again.
+     */
     private fun startLoops(hapticStyle: HapticStyle) {
-        engineLoopJob?.cancel()
-        timerLoopJob?.cancel()
+        sessionLoopJob?.cancel()
         checkpointLoopJob?.cancel()
 
-        // Event-driven boundary coroutine (sleeps until exact next phase/approach/nudge boundary)
-        engineLoopJob = viewModelScope.launch {
+        sessionLoopJob = viewModelScope.launch {
             while (isActive) {
                 val st = engine.advanceTime()
                 syncStateAndCues(st, hapticStyle)
@@ -242,48 +292,21 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                     onReachedComplete()
                     break
                 }
-                val nextDelay = engine.nextBoundaryDelayMillis()
-                if (nextDelay == Long.MAX_VALUE) {
-                    delay(1000L)
-                } else {
-                    delay(nextDelay.coerceAtMost(15_000L))
-                }
+                val wait = SessionTicker.nextWakeDelayMillis(st, engine.nextBoundaryDelayMillis()) ?: break
+                delay(wait)
             }
         }
 
-        // Isolated 1-second display counter
-        timerLoopJob = viewModelScope.launch {
-            while (isActive) {
-                val st = engine.advanceTime()
-                _visibleElapsedSec.value = st.totalActiveMillis / 1000L
-                _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
-                if (st.phase != lastPhaseObserved) {
-                    syncStateAndCues(st, hapticStyle)
-                }
-                if (st.phase == SessionPhase.COMPLETE) {
-                    onReachedComplete()
-                    break
-                }
-                delay(1000L)
-            }
-        }
-
-        // Batched SQLCipher checkpoint every 4s
+        // Batched crash-recovery checkpoint, written only when something changed.
         checkpointLoopJob = viewModelScope.launch {
             while (isActive) {
-                delay(4000L)
-                if (app.keySession.isUnlocked && _sessionState.value.phase != SessionPhase.COMPLETE) {
-                    val events = engine.drainPendingEvents()
-                    runCatching { repository.flushCheckpointAndEvents(engine.toCheckpoint(), events) }
-                }
+                delay(CheckpointPolicy.INTERVAL_MS)
+                if (_sessionState.value.phase != SessionPhase.COMPLETE) writeCheckpoint()
             }
         }
 
         cueController.startTempoHaptics(
-            bpmProvider = {
-                val s = _sessionState.value
-                if (s.phase == SessionPhase.BUILD) s.currentBpm else 0
-            },
+            bpmProvider = { liveTempoBpm },
             isActiveProvider = {
                 _isSessionScreenOpen.value && _sessionState.value.phase != SessionPhase.COMPLETE
             },
@@ -291,12 +314,39 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
+    /**
+     * Writes the checkpoint plus any queued events in one transaction. Events leave the
+     * engine's queue only after the write succeeds, so a failed write loses nothing.
+     */
+    private suspend fun writeCheckpoint() {
+        if (!app.keySession.isUnlocked) return
+        val cp = engine.toCheckpoint()
+        val events = engine.peekPendingEvents()
+        if (!CheckpointPolicy.shouldFlush(lastWrittenCheckpoint, cp, events.size)) return
+        runCatching { repository.flushCheckpointAndEvents(cp, events) }.onSuccess {
+            engine.acknowledgeEvents(events.size)
+            lastWrittenCheckpoint = cp
+        }
+    }
+
+    /** Clock flows update every tick; the full state only when something the layout draws changes. */
+    private fun publish(st: SessionLiveState, force: Boolean = false) {
+        _visibleElapsedSec.value = st.totalActiveMillis / 1000L
+        _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
+        liveTempoBpm = if (st.phase == SessionPhase.BUILD) st.currentBpm else 0
+        val key = SessionTicker.layoutKey(st)
+        if (force || st.phase == SessionPhase.COMPLETE || key != lastLayoutKey) {
+            lastLayoutKey = key
+            _sessionState.value = st
+        }
+    }
+
     private fun syncStateAndCues(st: SessionLiveState, style: HapticStyle) {
         val prevApproach = _sessionState.value.approachWarningTriggered
-        _sessionState.value = st
+        publish(st)
         if (st.phase != lastPhaseObserved) {
             lastPhaseObserved = st.phase
-            if (st.phase != SessionPhase.COMPLETE && st.phase != SessionPhase.IDLE) {
+            if (st.phase != SessionPhase.COMPLETE && st.phase != SessionPhase.IDLE && st.phase != SessionPhase.PAUSED) {
                 cueController.triggerPhaseCue(st.phase, style, _audioCuesEnabled.value)
             }
         }
@@ -307,30 +357,40 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onEdgeTap() {
         val st = engine.recordEdge()
-        _sessionState.value = st
+        syncStateAndCues(st, activeHapticStyle)
+        if (st.phase == SessionPhase.COMPLETE) {
+            onReachedComplete()
+            return
+        }
         cueController.triggerEdgeTapCue(_audioCuesEnabled.value)
     }
 
     fun onCloseCallTap() {
         val st = engine.recordCloseCall()
-        _sessionState.value = st
+        publish(st, force = true)
         cueController.triggerPhaseCue(SessionPhase.REST, HapticStyle.SUBTLE, _audioCuesEnabled.value)
     }
 
     fun onPauseTap() {
         val st = engine.pauseSession()
-        _sessionState.value = st
+        publish(st, force = true)
+        lastPhaseObserved = st.phase
         cueController.stopAmbient()
+        // Save the paused point straight away rather than waiting for the next batch.
+        viewModelScope.launch { writeCheckpoint() }
     }
 
     fun onResumeTap() {
+        val wasPhase = lastPhaseObserved
         val st = engine.resumeSession()
-        _sessionState.value = st
-        _visibleElapsedSec.value = st.totalActiveMillis / 1000L
-        _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
+        publish(st, force = true)
         if (st.phase != SessionPhase.PAUSED && st.phase != SessionPhase.COMPLETE) {
+            lastPhaseObserved = st.phase
+            if (wasPhase == SessionPhase.PAUSED) {
+                cueController.triggerPhaseCue(st.phase, activeHapticStyle, _audioCuesEnabled.value)
+            }
             cueController.startObservingAudioDevices()
-            if (engineLoopJob?.isActive != true || timerLoopJob?.isActive != true) {
+            if (sessionLoopJob?.isActive != true || checkpointLoopJob?.isActive != true) {
                 startLoops(activeHapticStyle)
             }
             if (_ambientSound.value != AmbientSoundType.NONE) {
@@ -340,30 +400,29 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onArousalSliderChange(level: Int) {
-        _sessionState.value = engine.updateArousal(level)
+        publish(engine.updateArousal(level))
     }
 
     fun onLostControlTap() {
         val st = engine.recordLostControl()
-        _sessionState.value = st
+        publish(st, force = true)
         onReachedComplete()
     }
 
     fun onStopSessionTap() {
         val st = engine.stopAndEvaluateDecision()
-        _sessionState.value = st
+        publish(st, force = true)
         onReachedComplete()
     }
 
     fun onDismissBreakNudge() {
         engine.dismissBreakNudge()
-        _sessionState.value = engine.currentState
+        publish(engine.currentState, force = true)
     }
 
     private fun onReachedComplete() {
         if (_postSessionAwaitingSave.value) return
-        engineLoopJob?.cancel()
-        timerLoopJob?.cancel()
+        sessionLoopJob?.cancel()
         checkpointLoopJob?.cancel()
         cueController.stopAllAndResetOverrides()
         _speakerOverride.value = false
@@ -407,8 +466,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun closeSessionScreen() {
-        engineLoopJob?.cancel()
-        timerLoopJob?.cancel()
+        sessionLoopJob?.cancel()
         checkpointLoopJob?.cancel()
         cueController.stopAllAndResetOverrides()
         _isSessionScreenOpen.value = false
@@ -444,10 +502,16 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun handleHardwareKeyDown(keyCode: Int, enableVolumeKeys: Boolean): Boolean {
+    /**
+     * Volume Up logs an edge and Volume Down toggles pause, while a session runs and the
+     * setting is on. A held key repeats its key-down; repeats are swallowed so one long
+     * press can't log a burst of edges, and the volume doesn't change either.
+     */
+    fun handleHardwareKeyDown(keyCode: Int, enableVolumeKeys: Boolean, isRepeat: Boolean = false): Boolean {
         if (!enableVolumeKeys || !_isSessionScreenOpen.value) return false
         val st = _sessionState.value
         if (st.phase == SessionPhase.COMPLETE || st.phase == SessionPhase.IDLE) return false
+        if (isRepeat && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) return true
         return when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> {
                 onEdgeTap()
@@ -511,13 +575,18 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun saveRoutineTemplate(name: String, description: String, blocks: List<RoutineBlock>, existingId: String? = null) {
+        val checked = RoutineGraph.sanitize(RoutineExportPayload(name = name, description = description, blocks = blocks))
+            .getOrElse {
+                _edgeActionMessage.value = "Routine not saved: ${it.message}"
+                return
+            }
         viewModelScope.launch {
             val db = repository.ensureSeeded()
             val entity = RoutineTemplateEntity(
                 id = existingId ?: "rt_${UUID.randomUUID()}",
-                name = name.trim(),
-                description = description.trim(),
-                blocksJson = json.encodeToString(blocks),
+                name = checked.name,
+                description = checked.description,
+                blocksJson = json.encodeToString(checked.blocks),
                 isPinned = false,
                 isFavorite = false,
                 createdAt = System.currentTimeMillis()
@@ -629,8 +698,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun flushAndPauseOnLockSync() {
-        engineLoopJob?.cancel()
-        timerLoopJob?.cancel()
+        sessionLoopJob?.cancel()
         checkpointLoopJob?.cancel()
         cueController.stopAllAndResetOverrides()
         _speakerOverride.value = false
@@ -638,14 +706,19 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         val cur = _sessionState.value
         if (_isSessionScreenOpen.value && cur.phase != SessionPhase.COMPLETE && cur.phase != SessionPhase.IDLE) {
             val paused = engine.pauseSession()
-            _sessionState.value = paused
+            publish(paused, force = true)
+            lastPhaseObserved = paused.phase
             if (app.keySession.isUnlocked) {
-                runBlocking(Dispatchers.IO) {
+                val cp = engine.toCheckpoint()
+                val events = engine.peekPendingEvents()
+                val ok = runBlocking(Dispatchers.IO) {
                     withTimeoutOrNull(750L) {
-                        runCatching {
-                            repository.flushCheckpointAndEvents(engine.toCheckpoint(), engine.drainPendingEvents())
-                        }
-                    }
+                        runCatching { repository.flushCheckpointAndEvents(cp, events) }.isSuccess
+                    } ?: false
+                }
+                if (ok) {
+                    engine.acknowledgeEvents(events.size)
+                    lastWrittenCheckpoint = cp
                 }
             }
         }
