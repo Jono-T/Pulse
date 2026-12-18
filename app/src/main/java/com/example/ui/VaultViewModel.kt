@@ -208,6 +208,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _lockGateMode.value = if (show) LockGateMode.RECOVERY else LockGateMode.UNLOCK
     }
 
+    /**
+     * The lock gate shows the biometric prompt by itself once per lock (when the app comes back
+     * to the front, awake and past the phone's own lock screen). After that, a dismissed prompt
+     * stays dismissed until the user taps Unlock, instead of reappearing on every focus change.
+     */
+    private var autoPromptArmed = true
+
+    /** Re-arms the automatic prompt: called when the app leaves the screen or the screen turns off. */
+    fun rearmAutoPrompt() {
+        autoPromptArmed = true
+    }
+
+    /** Shows the prompt automatically if it hasn't been shown since the last lock. */
+    fun autoUnlockIfArmed(activity: FragmentActivity) {
+        if (!autoPromptArmed || _isUnlocked.value) return
+        autoPromptArmed = false
+        beginUnlock(activity)
+    }
+
     fun beginUnlock(activity: FragmentActivity) {
         if (_isDerivingKey.value) return
         _lockError.value = null

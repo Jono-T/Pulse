@@ -37,7 +37,9 @@ fun VaultLockGateScreen(
     isDerivingKey: Boolean,
     errorMessage: String?,
     keyInvalidated: Boolean,
+    canPromptNow: Boolean,
     onSetupVault: () -> Unit,
+    onAutoUnlock: () -> Unit,
     onUnlockVault: () -> Unit,
     onShowRecovery: (Boolean) -> Unit,
     onRecoverVault: (recoveryCode: String) -> Unit,
@@ -50,11 +52,14 @@ fun VaultLockGateScreen(
         )
     )
 
-    // Prompt immediately each time the gate appears so unlock is a single touch.
+    // Prompt by itself so unlock is a single touch, but only once the user can actually see
+    // Pulse: the screen is on, the phone's own lock screen is gone and Pulse is in front.
+    // The gate appears the moment the screen turns off (that's when the vault locks), and
+    // prompting then made the biometric sheet pop up while the phone was asleep.
     val canAutoPrompt = config.isInitialized && mode == LockGateMode.UNLOCK && !keyInvalidated &&
         biometricAvailability == BiometricAvailability.Available
-    LaunchedEffect(canAutoPrompt) {
-        if (canAutoPrompt) onUnlockVault()
+    LaunchedEffect(canAutoPrompt, canPromptNow) {
+        if (canAutoPrompt && canPromptNow) onAutoUnlock()
     }
 
     Box(

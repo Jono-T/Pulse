@@ -22,6 +22,18 @@ sealed interface BiometricFailure {
  */
 object BiometricAuthHelper {
 
+    /** The prompt currently on screen, so it can be withdrawn when the screen turns off. */
+    private var activePrompt: BiometricPrompt? = null
+
+    /**
+     * Withdraws the prompt that is showing, if any. Called when the screen turns off so a
+     * biometric sheet is never left waiting behind (or popping up over) the lock screen.
+     */
+    fun cancelActive() {
+        activePrompt?.let { runCatching { it.cancelAuthentication() } }
+        activePrompt = null
+    }
+
     fun authenticateWithCrypto(
         activity: FragmentActivity,
         title: String,
@@ -31,11 +43,14 @@ object BiometricAuthHelper {
         onSuccess: (Cipher) -> Unit,
         onFailure: (BiometricFailure) -> Unit
     ) {
-        val prompt = BiometricPrompt(
+        cancelActive()
+        lateinit var prompt: BiometricPrompt
+        prompt = BiometricPrompt(
             activity,
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    if (activePrompt === prompt) activePrompt = null
                     val authedCipher = result.cryptoObject?.cipher
                     if (authedCipher != null) {
                         onSuccess(authedCipher)
@@ -45,6 +60,7 @@ object BiometricAuthHelper {
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    if (activePrompt === prompt) activePrompt = null
                     val failure = when (errorCode) {
                         BiometricPrompt.ERROR_NEGATIVE_BUTTON -> BiometricFailure.UseRecovery
                         BiometricPrompt.ERROR_USER_CANCELED,
@@ -71,6 +87,7 @@ object BiometricAuthHelper {
             .setConfirmationRequired(false)
             .build()
 
+        activePrompt = prompt
         prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
     }
 }
