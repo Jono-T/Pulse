@@ -37,7 +37,6 @@ import com.example.ui.components.LocalSuppressNextStopLock
 @Composable
 fun AudioSyncCard(
     state: AudioSyncUiState,
-    onlineAiOn: Boolean,
     onPick: (Uri, String) -> Unit,
     onClear: () -> Unit,
     onStart: () -> Unit,
@@ -105,11 +104,7 @@ fun AudioSyncCard(
             when (state) {
                 AudioSyncUiState.Idle -> {
                     Text(
-                        if (onlineAiOn) {
-                            "Pick a track. Pulse listens to the voice, transcribes it, and asks the AI what's happening, then paces the session to match."
-                        } else {
-                            "Pick a track. Pulse listens to the voice and transcribes it on the phone, then paces the session to the words and tone. Turn on online pacing in Settings for scene-aware pacing."
-                        },
+                        "Pick a track and Pulse paces the session to the voice's loudness, speed and pauses, all on the phone. Or bring your own pacing for it.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -123,7 +118,7 @@ fun AudioSyncCard(
                             picker.launch(arrayOf("audio/*"))
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    ) { Text("Use my own pacing (no AI)") }
+                    ) { Text("Use my own pacing") }
                     Text(
                         "Pick the audio, then paste your pacing or choose its file. It's saved with that audio, so next time just choose the audio file and it loads instantly.",
                         style = MaterialTheme.typography.bodySmall,
@@ -157,14 +152,11 @@ fun AudioSyncCard(
                     )
                     val origin = listOfNotNull(
                         when (state.transcriptBy) {
-                            "gemini" -> "Transcribed by Gemini"
-                            "phone" -> "Transcribed on the phone"
-                            "backup" -> "Transcribed by the backup AI"
-                            "deepgram" -> "Transcribed by Deepgram"
-                            "imported" -> "Your own pacing, no AI used"
-                            else -> null
+                            "imported" -> "Your own pacing"
+                            null -> null
+                            else -> "Saved transcript"
                         },
-                        if (state.fromSaved) "saved result, nothing re-sent" else null
+                        if (state.fromSaved) "loaded from saved" else null
                     ).joinToString(" • ")
                     if (origin.isNotEmpty()) {
                         Text(origin, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -219,7 +211,7 @@ private fun PacePreview(curve: List<Pair<Long, Float>>, durationMillis: Long) {
     }
 }
 
-/** Explains the import file format and offers a ready-made prompt to give any AI. */
+/** Explains the import file format and offers a ready-made prompt to use with any chat tool you like. */
 @Composable
 private fun AnalysisFormatDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -249,7 +241,7 @@ private fun AnalysisFormatDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { copySensitiveTextToClipboard(context, "Pulse AI prompt", AnalysisFile.AI_PROMPT) }) { Text("Copy AI prompt") }
+            TextButton(onClick = { copySensitiveTextToClipboard(context, "Pulse pacing prompt", AnalysisFile.AI_PROMPT) }) { Text("Copy prompt") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
@@ -291,7 +283,7 @@ private fun PacingInputDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 trackName?.let { Text("For: $it", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                 Text(
-                    "Paste the JSON from your AI (or a pacing CSV). Pulse uses it as it is: no analysis or AI.",
+                    "Paste your pacing JSON (or a pacing CSV). Pulse uses it exactly as given, with no analysis.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

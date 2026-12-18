@@ -256,7 +256,6 @@ private fun PulseUnlockedApp(
     val replayEvents by edgeVm.replayEvents.collectAsStateWithLifecycle()
     val compareEvents by edgeVm.compareEvents.collectAsStateWithLifecycle()
     val audioSync by edgeVm.audioSync.collectAsStateWithLifecycle()
-    val aiSettings by edgeVm.aiSettings.collectAsStateWithLifecycle()
     val savedAnalyses by edgeVm.savedAnalyses.collectAsStateWithLifecycle()
     val audioSyncTrack by edgeVm.audioSyncTrackName.collectAsStateWithLifecycle()
     val audioSyncNotes by edgeVm.audioSyncNotes.collectAsStateWithLifecycle()
@@ -287,9 +286,8 @@ private fun PulseUnlockedApp(
         if (settings.isEdgeModeHidden) tabHistory.remove(PulseTab.EDGE)
     }
 
-    // Gemini settings are decrypted only while unlocked, and cleared on lock; reload on demand.
+    // Saved pacing is decrypted only while unlocked, and cleared on lock; reload on demand.
     LaunchedEffect(currentTab) {
-        if (currentTab == PulseTab.EDGE || currentTab == PulseTab.SETTINGS) edgeVm.refreshAiSettings()
         if (currentTab == PulseTab.SETTINGS) edgeVm.refreshSavedAnalyses()
     }
 
@@ -483,7 +481,6 @@ private fun PulseUnlockedApp(
                             onStartChallenge = { t, d, days, sess, odds, pin -> edgeVm.startChallenge(t, d, days, sess, odds, pin) },
                             onEndChallengeWithPin = { ch, pin, cb -> edgeVm.endChallengeEarly(ch, pin, cb) },
                             audioSync = audioSync,
-                            onlineAiOn = aiSettings.enabled,
                             onPickAudio = { uri, name -> edgeVm.analyzeAudioTrack(uri, name) },
                             onClearAudio = { edgeVm.clearAudioTrack() },
                             onStartAudioSync = { odds, hidden -> edgeVm.startAudioSyncSession(odds, hidden, settings) },
@@ -504,7 +501,7 @@ private fun PulseUnlockedApp(
                         )
                         PulseTab.SETTINGS -> {
                             val snap = config ?: return@Box
-                            LaunchedEffect(settings, snap, aiSettings.enabled) { vaultVm.refreshSecurityStatus(activity) }
+                            LaunchedEffect(settings, snap) { vaultVm.refreshSecurityStatus(activity) }
                             val audit by vaultVm.securityReport.collectAsStateWithLifecycle()
                             SettingsAndSecurityScreen(
                                 config = snap,
@@ -519,8 +516,6 @@ private fun PulseUnlockedApp(
                                 onExportArchive = { uri, pw -> vaultVm.exportArchive(uri, pw.toCharArray()) },
                                 onImportArchive = { uri, pw -> vaultVm.importArchive(uri, pw.toCharArray()) },
                                 onLockNow = { vaultVm.lockVaultNow() },
-                                aiSettings = aiSettings,
-                                onSaveAiSettings = { edgeVm.saveAiSettings(it) },
                                 savedAnalyses = savedAnalyses,
                                 onDeleteSavedAnalysis = { edgeVm.deleteSavedAnalysis(it) },
                                 onClearSavedAnalyses = { edgeVm.clearSavedAnalyses() },

@@ -59,7 +59,6 @@ fun EdgeModeHubScreen(
     onStartChallenge: (String, String, Int, Int, Int, String?) -> Unit,
     onEndChallengeWithPin: (ChallengeEntity, String?, (Boolean, String) -> Unit) -> Unit,
     audioSync: AudioSyncUiState = AudioSyncUiState.Idle,
-    onlineAiOn: Boolean = false,
     onPickAudio: (android.net.Uri, String) -> Unit = { _, _ -> },
     onClearAudio: () -> Unit = {},
     onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit = { _, _ -> },
@@ -98,7 +97,6 @@ fun EdgeModeHubScreen(
                 onCreateCard = onCreateCard,
                 onResetPrograms = onResetPrograms,
                 audioSync = audioSync,
-                onlineAiOn = onlineAiOn,
                 onPickAudio = onPickAudio,
                 onClearAudio = onClearAudio,
                 onStartAudioSync = onStartAudioSync,
@@ -148,7 +146,6 @@ private fun EdgeTrainTab(
     onCreateCard: (String, String) -> Unit,
     onResetPrograms: () -> Unit,
     audioSync: AudioSyncUiState,
-    onlineAiOn: Boolean,
     onPickAudio: (android.net.Uri, String) -> Unit,
     onClearAudio: () -> Unit,
     onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit,
@@ -240,7 +237,6 @@ private fun EdgeTrainTab(
             val effOdds = if (useOdds) oddsPercent else -1
             AudioSyncCard(
                 state = audioSync,
-                onlineAiOn = onlineAiOn,
                 onPick = onPickAudio,
                 onClear = onClearAudio,
                 onStart = { onStartAudioSync(effOdds, oddsHidden) },

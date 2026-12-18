@@ -218,7 +218,8 @@ class KeyHierarchySession(
         configStore.cryptoShredAllSecrets()
         runCatching { context.deleteDatabase("pulse_vault.db") }
         runCatching { File(context.filesDir, "vault_photos").deleteRecursively() }
-        runCatching { File(context.noBackupFilesDir, AiSettingsStore.FILE_NAME).delete() }
+        // Left by earlier builds that had online AI (encrypted API keys); removed on reset too.
+        runCatching { File(context.noBackupFilesDir, LEGACY_AI_SETTINGS_FILE).delete() }
         runCatching { File(context.noBackupFilesDir, AudioAnalysisCache.DIR_NAME).deleteRecursively() }
     }
 
@@ -257,3 +258,6 @@ private object LegacyRecovery {
         }
     }
 }
+
+/** Encrypted API-key settings file written by builds that had online AI; deleted wherever found. */
+const val LEGACY_AI_SETTINGS_FILE = "ai_settings.enc"

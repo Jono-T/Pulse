@@ -2,21 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- ML Kit GenAI declares minSdk 26; Pulse only calls it on API 31+ (checked at runtime). -->
-    <uses-sdk tools:overrideLibrary="com.google.mlkit.genai.speechrecognition,com.google.mlkit.genai.common" />
-
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Required by Window.setHideOverlayWindows(true) (tapjacking/overlay protection, API 31+). -->
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
-    <!-- INTERNET is used only by the opt-in Gemini context analysis for "Sync to audio".
-         security/NetworkGate.kt is the single place that opens connections: HTTPS only, to the
-         Gemini host only, and only after the user turns the feature on. -->
-    <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Hard guarantee: strip any other transitive network or broad storage permissions.
+    <!-- Hard guarantee: strip any transitive network or broad storage permissions.
          The merged-manifest audit task in app/build.gradle.kts fails the build if any slip through. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" tools:node="remove" />
@@ -30,7 +24,6 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.MyApplication">
 
         <!-- Disable eager App Startup initializers so nothing runs before unlock -->
@@ -87,16 +80,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
-        <!-- ML Kit ships Google's Firelog usage-telemetry uploader (CCT backend). Unregistering it
-             means telemetry events have no backend and are dropped on the phone, so Pulse's only
-             network traffic is the opt-in Gemini request. -->
-        <service
-            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
-            android:exported="false">
-            <meta-data
-                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
-                tools:node="remove" />
-        </service>
     </application>
 
 </manifest>
