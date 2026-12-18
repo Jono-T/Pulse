@@ -100,7 +100,8 @@ fun VaultLockGateScreen(
                     isDerivingKey = isDerivingKey,
                     errorMessage = errorMessage,
                     onRecover = onRecoverVault,
-                    onCancel = if (keyInvalidated) null else ({ onShowRecovery(false) })
+                    onCancel = if (keyInvalidated) null else ({ onShowRecovery(false) }),
+                    onResetVault = onResetVault
                 )
                 else -> VaultUnlockCard(
                     biometricAvailability = biometricAvailability,
@@ -226,9 +227,12 @@ private fun VaultRecoveryCard(
     isDerivingKey: Boolean,
     errorMessage: String?,
     onRecover: (recoveryCode: String) -> Unit,
-    onCancel: (() -> Unit)?
+    onCancel: (() -> Unit)?,
+    onResetVault: () -> Unit
 ) {
     var recoveryCode by remember { mutableStateOf("") }
+    var showErase by remember { mutableStateOf(false) }
+    var eraseConfirmed by remember { mutableStateOf(false) }
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
@@ -277,6 +281,53 @@ private fun VaultRecoveryCard(
             if (onCancel != null) {
                 TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
                     Text("Back to biometric unlock")
+                }
+            }
+        }
+    }
+
+    // Escape hatch: without the Recovery Key the vault can never be opened again, so let the
+    // user crypto-shred it and set up a fresh one instead of being stuck on this screen.
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!showErase) {
+                TextButton(
+                    onClick = { showErase = true },
+                    enabled = !isDerivingKey,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("show_erase_vault")
+                ) {
+                    Text("Don't have your Recovery Key?", color = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                Text(
+                    "Without the Recovery Key this vault can't be opened. You can erase it and create a new one. " +
+                        "Everything in it (entries, sessions and photos) is permanently deleted.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = eraseConfirmed,
+                        onCheckedChange = { eraseConfirmed = it },
+                        modifier = Modifier.testTag("erase_vault_confirm")
+                    )
+                    Text("I understand this permanently deletes every entry, session and photo.")
+                }
+                Button(
+                    onClick = onResetVault,
+                    enabled = eraseConfirmed && !isDerivingKey,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("erase_vault_button")
+                ) {
+                    Text("Erase and start over")
+                }
+                TextButton(
+                    onClick = { showErase = false; eraseConfirmed = false },
+                    modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
                 }
             }
         }
