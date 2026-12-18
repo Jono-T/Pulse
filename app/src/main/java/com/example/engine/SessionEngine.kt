@@ -62,6 +62,7 @@ class SessionEngine(
     private var targetBuildSec: Int = 90
     private var approachCueMillis: Long? = null
     private var nextBreakNudgeMillis: Long = BREAK_NUDGE_INTERVAL_MS
+    private var breakNudgesEnabled: Boolean = true
     private var programLevelId: String? = null
     private var routineTemplateId: String? = null
     private var pendingEventBuffer = mutableListOf<LoggedEdgeEvent>()
@@ -83,7 +84,8 @@ class SessionEngine(
         finishOddsPercent: Int = -1,
         oddsHidden: Boolean = false,
         maxMinutes: Int = 60,
-        coach: CoachSnapshot? = null
+        coach: CoachSnapshot? = null,
+        enableBreakNudges: Boolean = true
     ): SessionLiveState {
         return startSessionInternal(
             mode = SessionMode.FREE,
@@ -96,7 +98,8 @@ class SessionEngine(
             coach = coach,
             programId = null,
             routineId = null,
-            cards = emptyList()
+            cards = emptyList(),
+            breakNudges = enableBreakNudges
         )
     }
 
@@ -109,7 +112,9 @@ class SessionEngine(
         maxMinutes: Int = 60,
         coach: CoachSnapshot? = null,
         protocol: ProtocolType? = null,
-        programId: String? = null
+        programId: String? = null,
+        enablePacedBreathingDefault: Boolean = false,
+        enableBreakNudges: Boolean = true
     ): SessionLiveState {
         val buildSec = if (coach != null && coach.sampleCount >= 2) {
             coach.suggestedBuildSec
@@ -124,6 +129,7 @@ class SessionEngine(
             val restPhase = when (protocol) {
                 ProtocolType.SQUEEZE -> SessionPhase.SQUEEZE
                 ProtocolType.PACED_BREATHING -> SessionPhase.BREATHE
+                null -> if (enablePacedBreathingDefault) SessionPhase.BREATHE else SessionPhase.REST
                 else -> SessionPhase.REST
             }
             val restSec = if (protocol == ProtocolType.SQUEEZE) maxOf(preset.restSec, 20) else preset.restSec
@@ -144,7 +150,8 @@ class SessionEngine(
             coach = coach,
             programId = programId,
             routineId = null,
-            cards = emptyList()
+            cards = emptyList(),
+            breakNudges = enableBreakNudges
         )
     }
 
@@ -153,7 +160,8 @@ class SessionEngine(
         finishOddsPercent: Int = -1,
         oddsHidden: Boolean = false,
         maxMinutes: Int = 60,
-        coach: CoachSnapshot? = null
+        coach: CoachSnapshot? = null,
+        enableBreakNudges: Boolean = true
     ): SessionLiveState {
         val list = List(6) {
             FlattenedStep(SessionPhase.BUILD, 60_000L, TempoPattern.WAVE, 65, 100, HapticStyle.STANDARD)
@@ -169,7 +177,8 @@ class SessionEngine(
             coach = coach,
             programId = null,
             routineId = null,
-            cards = cards
+            cards = cards,
+            breakNudges = enableBreakNudges
         )
         drawNextCard()
         return state
@@ -183,7 +192,8 @@ class SessionEngine(
         oddsHidden: Boolean = false,
         maxMinutes: Int = 60,
         coach: CoachSnapshot? = null,
-        isPartnerMode: Boolean = false
+        isPartnerMode: Boolean = false,
+        enableBreakNudges: Boolean = true
     ): SessionLiveState {
         val expanded = flattenBlocks(blocks)
         return startSessionInternal(
@@ -197,7 +207,8 @@ class SessionEngine(
             coach = coach,
             programId = null,
             routineId = routineId,
-            cards = cards
+            cards = cards,
+            breakNudges = enableBreakNudges
         )
     }
 
@@ -214,7 +225,8 @@ class SessionEngine(
         coach: CoachSnapshot?,
         programId: String?,
         routineId: String?,
-        cards: List<Pair<String, String>>
+        cards: List<Pair<String, String>>,
+        breakNudges: Boolean
     ): SessionLiveState {
         pendingEventBuffer.clear()
         steps = stepsList
@@ -226,7 +238,8 @@ class SessionEngine(
         // Finish Decision is rolled now and kept hidden; stopping early or late can't change it.
         lockedFinishRoll = if (finishOdds >= 0) FinishDecision.lockRoll(random) else null
         maxSessionMillis = maxMinutes.coerceIn(5, 180) * 60L * 1000L
-        nextBreakNudgeMillis = BREAK_NUDGE_INTERVAL_MS
+        breakNudgesEnabled = breakNudges
+        nextBreakNudgeMillis = if (breakNudges) BREAK_NUDGE_INTERVAL_MS else Long.MAX_VALUE
         lastTickMonoMillis = clock.elapsedRealtime()
         startedWallMillis = clock.currentTimeMillis()
         phaseElapsedInStepMillis = 0L
@@ -580,7 +593,8 @@ class SessionEngine(
         awaitingArousalGate = state.isAwaitingArousalGate,
         lockedFinishRoll = lockedFinishRoll,
         deckCards = deck?.cards ?: emptyList(),
-        deckRemaining = deck?.remaining() ?: emptyList()
+        deckRemaining = deck?.remaining() ?: emptyList(),
+        breakNudgesEnabled = breakNudgesEnabled
     )
 
     /**
@@ -601,7 +615,12 @@ class SessionEngine(
         deck = if (cp.deckCards.isEmpty()) null else ChallengeDeck(cp.deckCards, random, cp.deckRemaining)
         approachCueMillis = coach?.let { (it.medianTimeToEdgeSec * 0.85 * 1000L).toLong() }
         targetBuildSec = ((steps.firstOrNull { it.phase == SessionPhase.BUILD }?.durationMillis ?: 90_000L) / 1000L).toInt()
-        nextBreakNudgeMillis = ((cp.accumulatedActiveMillis / BREAK_NUDGE_INTERVAL_MS) + 1) * BREAK_NUDGE_INTERVAL_MS
+        breakNudgesEnabled = cp.breakNudgesEnabled
+        nextBreakNudgeMillis = if (cp.breakNudgesEnabled) {
+            ((cp.accumulatedActiveMillis / BREAK_NUDGE_INTERVAL_MS) + 1) * BREAK_NUDGE_INTERVAL_MS
+        } else {
+            Long.MAX_VALUE
+        }
 
         val savedPhase = runCatching { SessionPhase.valueOf(cp.phase) }.getOrDefault(SessionPhase.PAUSED)
         val beforePause = cp.phaseBeforePause?.let { runCatching { SessionPhase.valueOf(it) }.getOrNull() }
