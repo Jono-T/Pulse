@@ -124,17 +124,24 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 val ai = _aiSettings.value.takeIf { it.enabled } ?: runCatching { aiSettingsStore.load() }
                     .getOrDefault(com.example.security.AiSettings()).also { _aiSettings.value = it }
 
+                // Saved analysis for this exact audio (matched by content, not name).
+                if (ai.saveResults || fresh) _audioSync.value = AudioSyncUiState.Working("Checking for saved pacing…")
+                val cacheId = if (ai.saveResults || fresh) runCatching { analysisCache.fingerprint(uri) }.getOrNull() else null
+                if (fresh && cacheId != null) analysisCache.delete(cacheId)
+                val cached = imported ?: if (cacheId != null && ai.saveResults && !fresh) analysisCache.load(cacheId) else null
+
+                // Your own pacing: use it as it is, with no analysis, transcription or AI.
+                if (imported == null && cached != null && cached.transcriptSource == AudioAnalysisRecord.SOURCE_IMPORTED && !cached.pace.isNullOrEmpty()) {
+                    showOwnPacing(cached.copy(trackName = displayName), fromSaved = true)
+                    return@launch
+                }
+
                 _audioSync.value = AudioSyncUiState.Working("Reading the audio…", 0f)
                 val decoded = withContext(Dispatchers.Default) {
                     audioDecoder.decode(uri, onProgress = { p -> _audioSync.value = AudioSyncUiState.Working("Reading the audio…", p) })
                 }
                 val analysis = withContext(Dispatchers.Default) { AudioSyncPlanner.analyze(decoded.envelope) }
                 val toneSteps = AudioSyncPlanner.plan(analysis)
-
-                // Saved analysis for this exact audio (matched by content, not name).
-                val cacheId = if (ai.saveResults || fresh) runCatching { analysisCache.fingerprint(uri) }.getOrNull() else null
-                if (fresh && cacheId != null) analysisCache.delete(cacheId)
-                val cached = imported ?: if (cacheId != null && ai.saveResults && !fresh) analysisCache.load(cacheId) else null
 
                 var segments: List<TranscriptSegment> = cached?.transcriptSegments().orEmpty()
                 var transcriptBy: String? = cached?.transcriptSource?.takeIf { segments.isNotEmpty() }
@@ -347,19 +354,9 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private var lastAudioRecord: AudioAnalysisRecord? = null
 
     /**
-     * Reads an analysis file (Pulse JSON, .srt or .vtt) for the current track and re-plans the
-     * track with it. It's saved like any other result if saving is on.
+     * Imports pacing (and/or a transcript) for a track from a file. See [importPacingText].
      */
-    fun importAnalysis(fileUri: android.net.Uri) {
-        val trackUri = audioSyncUri ?: run {
-            _edgeActionMessage.value = "Choose the audio file first, then import its analysis."
-            return
-        }
-        val name = audioSyncTrackDisplayName ?: "Audio track"
-        val duration = (_audioSync.value as? AudioSyncUiState.Ready)?.durationMillis ?: run {
-            _edgeActionMessage.value = "Wait for the track to finish analysing, then import."
-            return
-        }
+    fun importAnalysis(fileUri: android.net.Uri, trackUri: android.net.Uri? = null, trackName: String? = null) {
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) {
                 runCatching {
@@ -373,8 +370,40 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 _edgeActionMessage.value = "Couldn't read that file (it must be under 5 MB)."
                 return@launch
             }
+            importPacingText(text, trackUri, trackName)
+        }
+    }
+
+    /**
+     * Imports pasted (or file) pacing in Pulse JSON, CSV or subtitle form for [trackUri] (or the
+     * current track). A pace plan is used as it is: no analysis, transcription or AI runs, and
+     * it's saved with the audio file (matched by content) so it loads instantly next time.
+     * A transcript without pacing is paced the usual way.
+     */
+    fun importPacingText(text: String, trackUri: android.net.Uri? = null, trackName: String? = null) {
+        val uri = trackUri ?: audioSyncUri ?: run {
+            _edgeActionMessage.value = "Choose the audio file first."
+            return
+        }
+        val name = trackName ?: audioSyncTrackDisplayName ?: "Audio track"
+        val sameTrack = uri == audioSyncUri
+        val knownDuration = if (sameTrack) (_audioSync.value as? AudioSyncUiState.Ready)?.durationMillis ?: lastAudioRecord?.durationMillis else null
+        audioSyncJob?.cancel()
+        audioSyncUri = uri
+        audioSyncTrackDisplayName = name
+        audioSyncJob = viewModelScope.launch {
+            _audioSync.value = AudioSyncUiState.Working("Loading your pacing…")
+            val duration = knownDuration
+                ?: withContext(Dispatchers.IO) { audioDecoder.probeDurationMillis(uri) }
+            if (duration == null) {
+                _audioSync.value = AudioSyncUiState.Error("Couldn't read that audio file's length.")
+                return@launch
+            }
             when (val r = AnalysisFile.parse(text, duration)) {
-                is AnalysisFile.Result.Error -> _edgeActionMessage.value = r.message
+                is AnalysisFile.Result.Error -> {
+                    _edgeActionMessage.value = r.message
+                    _audioSync.value = AudioSyncUiState.Idle
+                }
                 is AnalysisFile.Result.Ok -> {
                     val a = r.analysis
                     val record = AudioAnalysisRecord(
@@ -384,16 +413,57 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                         transcriptSource = AudioAnalysisRecord.SOURCE_IMPORTED,
                         transcript = AudioAnalysisRecord.linesFrom(a.transcript),
                         pace = a.pace.ifEmpty { null },
-                        paceModel = if (a.pace.isNotEmpty()) "your file" else null
+                        paceModel = if (a.pace.isNotEmpty()) "your pacing" else null
                     )
                     val parts = listOfNotNull(
-                        if (a.transcript.isNotEmpty()) "${a.transcript.size} transcript lines" else null,
-                        if (a.pace.isNotEmpty()) "${a.pace.size} pace parts" else null
+                        if (a.pace.isNotEmpty()) "${a.pace.size} pace parts" else null,
+                        if (a.transcript.isNotEmpty()) "${a.transcript.size} transcript lines" else null
                     ).joinToString(" and ")
                     _edgeActionMessage.value = "Imported $parts." + (a.warnings.firstOrNull()?.let { " $it" } ?: "")
-                    analyzeAudioTrack(trackUri, name, imported = record)
+                    if (a.pace.isEmpty()) {
+                        analyzeAudioTrack(uri, name, imported = record)
+                        return@launch
+                    }
+                    val ai = currentAiSettings()
+                    if (ai.saveResults) {
+                        runCatching { analysisCache.save(analysisCache.fingerprint(uri), record) }
+                            .onFailure { _edgeActionMessage.value = "Imported, but couldn't save it for next time." }
+                    }
+                    showOwnPacing(record, fromSaved = false)
                 }
             }
+        }
+    }
+
+    private suspend fun currentAiSettings(): com.example.security.AiSettings =
+        _aiSettings.value.takeIf { it.enabled } ?: runCatching { aiSettingsStore.load() }
+            .getOrDefault(com.example.security.AiSettings()).also { _aiSettings.value = it }
+
+    /** Ready state straight from your own pacing: nothing is analysed or sent anywhere. */
+    private fun showOwnPacing(record: AudioAnalysisRecord, fromSaved: Boolean) {
+        val pace = record.pace.orEmpty()
+        val planned = AiPacePlan.toSteps(pace, emptyList(), AiPacePlan.fillerSteps(record.durationMillis), record.durationMillis)
+        lastAudioRecord = record
+        _audioSync.value = AudioSyncUiState.Ready(
+            trackName = audioSyncTrackDisplayName ?: record.trackName,
+            durationMillis = record.durationMillis,
+            kind = AudioKind.SPEECH,
+            source = "your pacing",
+            fallbackReason = null,
+            cueCount = 0,
+            steps = planned,
+            paceCurve = paceCurve(planned),
+            transcriptBy = AudioAnalysisRecord.SOURCE_IMPORTED,
+            fromSaved = fromSaved
+        )
+    }
+
+    private fun paceCurve(planned: List<PlannedStep>): List<Pair<Long, Float>> {
+        var t0 = 0L
+        return planned.map { p ->
+            val v = if (p.step.phase == SessionPhase.BUILD) (p.step.maxBpm - AudioSyncPlanner.MIN_STROKE_BPM).toFloat() /
+                (AudioSyncPlanner.MAX_STROKE_BPM - AudioSyncPlanner.MIN_STROKE_BPM) else 0f
+            (t0 to v.coerceIn(0f, 1f)).also { t0 += p.step.durationMillis }
         }
     }
 

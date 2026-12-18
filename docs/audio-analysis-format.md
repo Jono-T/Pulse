@@ -1,7 +1,9 @@
 # Pulse audio analysis file
 
 Sync to audio can import a transcript and/or pace plan for a track, and export what it made.
-Pick the track on the Train tab first, then use **Import pacing**. **Export** writes the JSON format.
+On the Train tab, tap **Use my own pacing (no AI)**, pick the audio, then paste the JSON or CSV (or choose a file).
+Your pacing is used exactly as given, with no analysis, transcription or AI. It's saved with that audio file, matched by the file's content, so the next time you choose the same audio it loads instantly.
+For a track that's already loaded, **Import pacing** does the same. **Export** writes the JSON format.
 
 Pulse reads:
 

@@ -106,6 +106,13 @@ object AiPacePlan {
         return out
     }
 
+    /** A gentle steady pace over the whole track, for gaps when there's no voice analysis. */
+    fun fillerSteps(durationMillis: Long): List<FlattenedStep> =
+        if (durationMillis <= 0) emptyList()
+        else listOf(FlattenedStep(SessionPhase.BUILD, durationMillis, TempoPattern.CONSTANT, FILLER_BPM, FILLER_BPM, HapticStyle.SUBTLE))
+
+    const val FILLER_BPM = 60
+
     private fun timeline(steps: List<FlattenedStep>): List<Pair<Long, FlattenedStep>> {
         var t = 0L
         return steps.map { s -> (t to s).also { t += s.durationMillis } }

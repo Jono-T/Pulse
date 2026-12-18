@@ -488,7 +488,8 @@ private fun PulseUnlockedApp(
                             onClearAudio = { edgeVm.clearAudioTrack() },
                             onStartAudioSync = { odds, hidden -> edgeVm.startAudioSyncSession(odds, hidden, settings) },
                             onRedoAudio = { edgeVm.redoAudioAnalysis() },
-                            onImportAnalysis = { edgeVm.importAnalysis(it) },
+                            onImportAnalysis = { file, track, name -> edgeVm.importAnalysis(file, track, name) },
+                            onImportPacingText = { text, track, name -> edgeVm.importPacingText(text, track, name) },
                             onExportAnalysis = { edgeVm.exportAnalysis(it) }
                         )
                         PulseTab.INSIGHTS -> InsightsScreen(
