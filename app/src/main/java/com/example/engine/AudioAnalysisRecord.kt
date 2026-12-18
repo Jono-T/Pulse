@@ -39,6 +39,7 @@ data class AudioAnalysisRecord(
         const val SOURCE_GEMINI = "gemini"
         const val SOURCE_BACKUP = "backup"
         const val SOURCE_DEEPGRAM = "deepgram"
+        const val SOURCE_IMPORTED = "imported"
 
         fun linesFrom(segments: List<TranscriptSegment>): List<SavedTranscriptLine> =
             segments.map { SavedTranscriptLine(it.startMillis, it.endMillis, it.text) }

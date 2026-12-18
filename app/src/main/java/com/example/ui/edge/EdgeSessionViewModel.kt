@@ -110,7 +110,12 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
      * before if it isn't available. Results are saved encrypted so the track opens instantly
      * next time; [fresh] ignores and replaces the saved result.
      */
-    fun analyzeAudioTrack(uri: android.net.Uri, displayName: String, fresh: Boolean = false) {
+    fun analyzeAudioTrack(
+        uri: android.net.Uri,
+        displayName: String,
+        fresh: Boolean = false,
+        imported: AudioAnalysisRecord? = null
+    ) {
         audioSyncJob?.cancel()
         audioSyncUri = uri
         audioSyncTrackDisplayName = displayName
@@ -129,7 +134,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 // Saved analysis for this exact audio (matched by content, not name).
                 val cacheId = if (ai.saveResults || fresh) runCatching { analysisCache.fingerprint(uri) }.getOrNull() else null
                 if (fresh && cacheId != null) analysisCache.delete(cacheId)
-                val cached = if (cacheId != null && ai.saveResults && !fresh) analysisCache.load(cacheId) else null
+                val cached = imported ?: if (cacheId != null && ai.saveResults && !fresh) analysisCache.load(cacheId) else null
 
                 var segments: List<TranscriptSegment> = cached?.transcriptSegments().orEmpty()
                 var transcriptBy: String? = cached?.transcriptSource?.takeIf { segments.isNotEmpty() }
@@ -207,27 +212,30 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                         planned = AiPacePlan.toSteps(it, analysis.sections, offline, analysis.durationMillis)
                         source = paceModel ?: "Gemini"
                     }
+                } else if (aiPace != null) {
+                    // A pace plan with no transcript (for example from an imported file).
+                    planned = AiPacePlan.toSteps(aiPace, analysis.sections, toneSteps, analysis.durationMillis)
+                    source = paceModel ?: "Your file"
                 } else {
                     notes += "Pace follows the voice only."
                 }
 
-                // Save only once there's a transcript, so a failed attempt is retried next time.
+                val record = AudioAnalysisRecord(
+                    trackName = displayName,
+                    durationMillis = analysis.durationMillis,
+                    savedAtMillis = System.currentTimeMillis(),
+                    transcriptSource = transcriptBy ?: if (imported != null) AudioAnalysisRecord.SOURCE_IMPORTED else AudioAnalysisRecord.SOURCE_PHONE,
+                    transcript = AudioAnalysisRecord.linesFrom(segments),
+                    pace = aiPace,
+                    paceModel = paceModel
+                )
+                lastAudioRecord = record
+                // Save only once there's something worth keeping, so a failed attempt is retried next time.
                 val newPace = cached != null && cached.pace == null && aiPace != null
-                if (ai.saveResults && cacheId != null && segments.isNotEmpty() && (cached == null || newPace)) {
-                    runCatching {
-                        analysisCache.save(
-                            cacheId,
-                            AudioAnalysisRecord(
-                                trackName = displayName,
-                                durationMillis = analysis.durationMillis,
-                                savedAtMillis = System.currentTimeMillis(),
-                                transcriptSource = transcriptBy ?: AudioAnalysisRecord.SOURCE_PHONE,
-                                transcript = AudioAnalysisRecord.linesFrom(segments),
-                                pace = aiPace,
-                                paceModel = paceModel
-                            )
-                        )
-                    }
+                if (ai.saveResults && cacheId != null && (segments.isNotEmpty() || aiPace != null) &&
+                    (cached == null || newPace || imported != null)
+                ) {
+                    runCatching { analysisCache.save(cacheId, record) }
                 }
 
                 if (planned.isEmpty()) {
@@ -250,7 +258,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                     steps = planned,
                     paceCurve = curve,
                     transcriptBy = transcriptBy,
-                    fromSaved = cached != null
+                    fromSaved = cached != null && imported == null
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -335,6 +343,101 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /** The latest track analysis, for export. */
+    private var lastAudioRecord: AudioAnalysisRecord? = null
+
+    /**
+     * Reads an analysis file (Pulse JSON, .srt or .vtt) for the current track and re-plans the
+     * track with it. It's saved like any other result if saving is on.
+     */
+    fun importAnalysis(fileUri: android.net.Uri) {
+        val trackUri = audioSyncUri ?: run {
+            _edgeActionMessage.value = "Choose the audio file first, then import its analysis."
+            return
+        }
+        val name = audioSyncTrackDisplayName ?: "Audio track"
+        val duration = (_audioSync.value as? AudioSyncUiState.Ready)?.durationMillis ?: run {
+            _edgeActionMessage.value = "Wait for the track to finish analysing, then import."
+            return
+        }
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openInputStream(fileUri)?.use { input ->
+                        val bytes = input.readNBytesCompat(AnalysisFile.MAX_FILE_BYTES + 1)
+                        if (bytes.size > AnalysisFile.MAX_FILE_BYTES) null else bytes.toString(Charsets.UTF_8)
+                    }
+                }.getOrNull()
+            }
+            if (text == null) {
+                _edgeActionMessage.value = "Couldn't read that file (it must be under 5 MB)."
+                return@launch
+            }
+            when (val r = AnalysisFile.parse(text, duration)) {
+                is AnalysisFile.Result.Error -> _edgeActionMessage.value = r.message
+                is AnalysisFile.Result.Ok -> {
+                    val a = r.analysis
+                    val record = AudioAnalysisRecord(
+                        trackName = name,
+                        durationMillis = duration,
+                        savedAtMillis = System.currentTimeMillis(),
+                        transcriptSource = AudioAnalysisRecord.SOURCE_IMPORTED,
+                        transcript = AudioAnalysisRecord.linesFrom(a.transcript),
+                        pace = a.pace.ifEmpty { null },
+                        paceModel = if (a.pace.isNotEmpty()) "your file" else null
+                    )
+                    val parts = listOfNotNull(
+                        if (a.transcript.isNotEmpty()) "${a.transcript.size} transcript lines" else null,
+                        if (a.pace.isNotEmpty()) "${a.pace.size} pace parts" else null
+                    ).joinToString(" and ")
+                    _edgeActionMessage.value = "Imported $parts." + (a.warnings.firstOrNull()?.let { " $it" } ?: "")
+                    analyzeAudioTrack(trackUri, name, imported = record)
+                }
+            }
+        }
+    }
+
+    /** Writes the current track's analysis to [dest] in Pulse's analysis format (not encrypted). */
+    fun exportAnalysis(dest: android.net.Uri) {
+        val record = lastAudioRecord ?: run {
+            _edgeActionMessage.value = "Analyse a track first."
+            return
+        }
+        writeAnalysis(dest, record)
+    }
+
+    fun exportSavedAnalysis(id: String, dest: android.net.Uri) {
+        viewModelScope.launch {
+            val record = analysisCache.load(id) ?: run {
+                _edgeActionMessage.value = "That saved analysis couldn't be read."
+                return@launch
+            }
+            writeAnalysis(dest, record)
+        }
+    }
+
+    private fun writeAnalysis(dest: android.net.Uri, record: AudioAnalysisRecord) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openOutputStream(dest, "wt")?.use { it.write(AnalysisFile.export(record).toByteArray(Charsets.UTF_8)) } != null
+                }.getOrDefault(false)
+            }
+            _edgeActionMessage.value = if (ok) "Analysis exported. The file isn't encrypted." else "Couldn't write the analysis file."
+        }
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (out.size() < limit) {
+            val n = read(buf, 0, minOf(buf.size, limit - out.size()))
+            if (n < 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** Forgets the saved result for the current track and analyses it again from scratch. */
     fun redoAudioAnalysis() {
         val uri = audioSyncUri ?: return
@@ -367,6 +470,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     fun clearAudioTrack() {
         audioSyncJob?.cancel()
         audioSyncUri = null
+        lastAudioRecord = null
         _audioSync.value = AudioSyncUiState.Idle
     }
 
@@ -1072,6 +1176,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         if (_audioSync.value is AudioSyncUiState.Working) _audioSync.value = AudioSyncUiState.Idle
         _aiSettings.value = com.example.security.AiSettings()
         _savedAnalyses.value = emptyList()
+        lastAudioRecord = null
         sessionLoopJob?.cancel()
         checkpointLoopJob?.cancel()
         cueController.stopAllAndResetOverrides()

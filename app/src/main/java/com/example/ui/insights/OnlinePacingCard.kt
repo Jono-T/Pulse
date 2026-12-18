@@ -165,8 +165,18 @@ fun SavedAnalysesCard(
     entries: List<com.example.security.AudioAnalysisCache.Entry>,
     onSave: (AiSettings) -> Unit,
     onDelete: (String) -> Unit,
-    onClearAll: () -> Unit
+    onClearAll: () -> Unit,
+    onExport: (String, android.net.Uri) -> Unit = { _, _ -> }
 ) {
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+    val suppressNextStopLock = com.example.ui.components.LocalSuppressNextStopLock.current
+    val exporter = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val id = pendingExport
+        if (uri != null && id != null) onExport(id, uri)
+        pendingExport = null
+    }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -202,6 +212,7 @@ fun SavedAnalysesCard(
                             com.example.engine.AudioAnalysisRecord.SOURCE_GEMINI -> "Gemini transcript"
                             com.example.engine.AudioAnalysisRecord.SOURCE_BACKUP -> "Backup AI transcript"
                             com.example.engine.AudioAnalysisRecord.SOURCE_DEEPGRAM -> "Deepgram transcript"
+                            com.example.engine.AudioAnalysisRecord.SOURCE_IMPORTED -> if (r.transcript.isEmpty()) "No transcript" else "Imported transcript"
                             else -> "Phone transcript"
                         }
                         val pace = r.pace?.let { " • pace by ${r.paceModel ?: "AI"}" } ?: ""
@@ -211,6 +222,11 @@ fun SavedAnalysesCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    TextButton(onClick = {
+                        pendingExport = e.id
+                        suppressNextStopLock()
+                        exporter.launch(r.trackName.substringBeforeLast('.') + "-analysis.json")
+                    }) { Text("Export") }
                     TextButton(onClick = { onDelete(e.id) }) { Text("Delete") }
                 }
             }

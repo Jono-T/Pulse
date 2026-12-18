@@ -257,7 +257,8 @@ fun SettingsAndSecurityScreen(
     onSaveAiSettings: (com.example.security.AiSettings) -> Unit = {},
     savedAnalyses: List<com.example.security.AudioAnalysisCache.Entry> = emptyList(),
     onDeleteSavedAnalysis: (String) -> Unit = {},
-    onClearSavedAnalyses: () -> Unit = {}
+    onClearSavedAnalyses: () -> Unit = {},
+    onExportSavedAnalysis: (String, Uri) -> Unit = { _, _ -> }
 ) {
     var exportPassword by remember { mutableStateOf("") }
     var importPassword by remember { mutableStateOf("") }
@@ -323,7 +324,7 @@ fun SettingsAndSecurityScreen(
                 item { DeepgramCard(aiSettings, onSaveAiSettings) }
                 item { BackupAiCard(aiSettings, onSaveAiSettings) }
             }
-            item { SavedAnalysesCard(aiSettings, savedAnalyses, onSaveAiSettings, onDeleteSavedAnalysis, onClearSavedAnalyses) }
+            item { SavedAnalysesCard(aiSettings, savedAnalyses, onSaveAiSettings, onDeleteSavedAnalysis, onClearSavedAnalyses, onExportSavedAnalysis) }
         }
 
         // Customizable Theme Studio

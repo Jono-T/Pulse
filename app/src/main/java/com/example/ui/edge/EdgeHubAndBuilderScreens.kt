@@ -63,7 +63,9 @@ fun EdgeModeHubScreen(
     onPickAudio: (android.net.Uri, String) -> Unit = { _, _ -> },
     onClearAudio: () -> Unit = {},
     onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit = { _, _ -> },
-    onRedoAudio: () -> Unit = {}
+    onRedoAudio: () -> Unit = {},
+    onImportAnalysis: (android.net.Uri) -> Unit = {},
+    onExportAnalysis: (android.net.Uri) -> Unit = {}
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
@@ -99,7 +101,9 @@ fun EdgeModeHubScreen(
                 onPickAudio = onPickAudio,
                 onClearAudio = onClearAudio,
                 onStartAudioSync = onStartAudioSync,
-                onRedoAudio = onRedoAudio
+                onRedoAudio = onRedoAudio,
+                onImportAnalysis = onImportAnalysis,
+                onExportAnalysis = onExportAnalysis
             )
             1 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
                 onStartGuided(preset, TempoPattern.CONSTANT, 5, odds, false, proto, null)
@@ -146,7 +150,9 @@ private fun EdgeTrainTab(
     onPickAudio: (android.net.Uri, String) -> Unit,
     onClearAudio: () -> Unit,
     onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit,
-    onRedoAudio: () -> Unit
+    onRedoAudio: () -> Unit,
+    onImportAnalysis: (android.net.Uri) -> Unit,
+    onExportAnalysis: (android.net.Uri) -> Unit
 ) {
     var useOdds by remember { mutableStateOf(false) }
     var oddsPercent by remember { mutableIntStateOf(30) }
@@ -235,7 +241,9 @@ private fun EdgeTrainTab(
                 onPick = onPickAudio,
                 onClear = onClearAudio,
                 onStart = { onStartAudioSync(effOdds, oddsHidden) },
-                onRedo = onRedoAudio
+                onRedo = onRedoAudio,
+                onImport = onImportAnalysis,
+                onExport = onExportAnalysis
             )
         }
 

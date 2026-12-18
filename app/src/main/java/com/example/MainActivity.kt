@@ -487,7 +487,9 @@ private fun PulseUnlockedApp(
                             onPickAudio = { uri, name -> edgeVm.analyzeAudioTrack(uri, name) },
                             onClearAudio = { edgeVm.clearAudioTrack() },
                             onStartAudioSync = { odds, hidden -> edgeVm.startAudioSyncSession(odds, hidden, settings) },
-                            onRedoAudio = { edgeVm.redoAudioAnalysis() }
+                            onRedoAudio = { edgeVm.redoAudioAnalysis() },
+                            onImportAnalysis = { edgeVm.importAnalysis(it) },
+                            onExportAnalysis = { edgeVm.exportAnalysis(it) }
                         )
                         PulseTab.INSIGHTS -> InsightsScreen(
                             dailyRollups = dailyRollups,
@@ -520,7 +522,8 @@ private fun PulseUnlockedApp(
                                 onSaveAiSettings = { edgeVm.saveAiSettings(it) },
                                 savedAnalyses = savedAnalyses,
                                 onDeleteSavedAnalysis = { edgeVm.deleteSavedAnalysis(it) },
-                                onClearSavedAnalyses = { edgeVm.clearSavedAnalyses() }
+                                onClearSavedAnalyses = { edgeVm.clearSavedAnalyses() },
+                                onExportSavedAnalysis = { id, uri -> edgeVm.exportSavedAnalysis(id, uri) }
                             )
                         }
                     }
