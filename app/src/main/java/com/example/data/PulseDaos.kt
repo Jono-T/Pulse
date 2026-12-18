@@ -110,8 +110,19 @@ interface EdgeDao {
     @Query("SELECT * FROM edge_sessions WHERE isCheckpointedActive = 1 LIMIT 1")
     fun observeCheckpointedActiveSession(): Flow<EdgeSessionEntity?>
 
-    @Query("SELECT * FROM edge_sessions WHERE isCheckpointedActive = 0 ORDER BY startedAt DESC")
-    fun observeCompletedSessions(): Flow<List<EdgeSessionEntity>>
+    @Query("SELECT * FROM edge_sessions WHERE isCheckpointedActive = 0 ORDER BY startedAt DESC LIMIT :limit")
+    fun observeRecentCompletedSessions(limit: Int): Flow<List<EdgeSessionEntity>>
+
+    /**
+     * Sessions grouped by local hour of day, aggregated in SQLite so Insights never loads the
+     * session list itself (at most 24 small rows come back).
+     */
+    @Query(
+        "SELECT CAST(strftime('%H', startedAt / 1000, 'unixepoch', 'localtime') AS INTEGER) AS hour, " +
+            "COUNT(*) AS sessionCount, AVG(controlScore) AS avgControlScore " +
+            "FROM edge_sessions WHERE isCheckpointedActive = 0 GROUP BY hour"
+    )
+    fun observeHourOfDayStats(): Flow<List<HourOfDayStat>>
 
     @Query("SELECT * FROM edge_sessions WHERE isCheckpointedActive = 0 ORDER BY startedAt DESC LIMIT :limit")
     suspend fun getRecentCompletedSessions(limit: Int): List<EdgeSessionEntity>

@@ -17,19 +17,12 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
-import java.io.InputStream
-import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.AEADBadTagException
-import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 @Serializable
 data class ArchivePhotoRef(
@@ -137,6 +130,30 @@ data class ArchiveAchievementDto(
 )
 
 @Serializable
+data class ArchiveQuestDto(
+    val id: String,
+    val weekKey: String,
+    val title: String,
+    val goalType: String,
+    val targetCount: Int,
+    val progressCount: Int,
+    val rewardBadgeId: String? = null,
+    val completedAt: Long? = null
+)
+
+@Serializable
+data class ArchiveSettingsDto(
+    val isEdgeModeHidden: Boolean = false,
+    val maxSessionMinutes: Int = 60,
+    val enableBreakNudges: Boolean = true,
+    val enableVolumeButtonInput: Boolean = false,
+    val enableApproachCue: Boolean = true,
+    val enablePacedBreathingDefault: Boolean = false,
+    val allowRestDaysInStreak: Boolean = true,
+    val blackoutByDefault: Boolean = false
+)
+
+@Serializable
 data class ArchiveKegelDto(
     val id: String,
     val routineName: String,
@@ -177,7 +194,10 @@ data class PulseVaultManifest(
     val achievements: List<ArchiveAchievementDto> = emptyList(),
     val routines: List<ArchiveRoutineDto> = emptyList(),
     val kegelSessions: List<ArchiveKegelDto> = emptyList(),
-    val challenges: List<ArchiveChallengeDto> = emptyList()
+    val challenges: List<ArchiveChallengeDto> = emptyList(),
+    // Added in manifest v3.1; older archives simply omit them.
+    val quests: List<ArchiveQuestDto> = emptyList(),
+    val settings: ArchiveSettingsDto? = null
 )
 
 data class ArchiveImportSummary(
@@ -198,7 +218,8 @@ class PulseVaultArchiveService(
     companion object {
         private val MAGIC_VAULT = "PULSEV3".toByteArray(Charsets.US_ASCII)
         private val MAGIC_ROUTINE = "PULSERT1".toByteArray(Charsets.US_ASCII)
-        private const val CHUNK_SIZE = 64 * 1024
+        /** Container (header/framing) version written by this build. */
+        private const val VAULT_FORMAT_VERSION = 3
         private const val MAX_ZIP_ENTRIES = 1000
         private const val MAX_SINGLE_ENTRY_BYTES = 15L * 1024L * 1024L
         private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 250L * 1024L * 1024L
@@ -222,6 +243,8 @@ class PulseVaultArchiveService(
         val routines = edgeDao.getAllRoutinesOnce()
         val kegels = edgeDao.getAllKegelSessionsOnce()
         val challenges = edgeDao.getAllChallengesOnce()
+        val quests = edgeDao.getAllQuestsOnce()
+        val settings = db.settingsAndRollupDao().getSettingsOnce()
 
         val photoRefs = photos.map { p ->
             ArchivePhotoRef(p.id, p.entryId, "photos/${p.id}.jpg", p.mimeType, p.createdAt)
@@ -275,6 +298,21 @@ class PulseVaultArchiveService(
                     lastFinishAllowedAt = it.lastFinishAllowedAt,
                     status = it.status
                 )
+            },
+            quests = quests.map {
+                ArchiveQuestDto(it.id, it.weekKey, it.title, it.goalType, it.targetCount, it.progressCount, it.rewardBadgeId, it.completedAt)
+            },
+            settings = settings?.let {
+                ArchiveSettingsDto(
+                    isEdgeModeHidden = it.isEdgeModeHidden,
+                    maxSessionMinutes = it.maxSessionMinutes,
+                    enableBreakNudges = it.enableBreakNudges,
+                    enableVolumeButtonInput = it.enableVolumeButtonInput,
+                    enableApproachCue = it.enableApproachCue,
+                    enablePacedBreathingDefault = it.enablePacedBreathingDefault,
+                    allowRestDaysInStreak = it.allowRestDaysInStreak,
+                    blackoutByDefault = it.blackoutByDefault
+                )
             }
         )
 
@@ -291,7 +329,7 @@ class PulseVaultArchiveService(
             CryptoPrimitives.zeroize(passwordChars)
         }
 
-        val headerBytes = buildVaultHeader(3, 1, mCost, tCost, pCost, salt, baseNonce)
+        val headerBytes = buildVaultHeader(VAULT_FORMAT_VERSION, 1, mCost, tCost, pCost, salt, baseNonce)
         val rawOut = context.contentResolver.openOutputStream(uri)
             ?: throw IllegalStateException("Cannot open export destination")
 
@@ -357,6 +395,9 @@ class PulseVaultArchiveService(
                 val salt = ByteArray(16).also { dataIn.readFully(it) }
                 val baseNonce = ByteArray(12).also { dataIn.readFully(it) }
 
+                if (version !in 1..VAULT_FORMAT_VERSION) {
+                    throw IllegalArgumentException("Archive was made by a newer version of Pulse")
+                }
                 if (kdfId != 1 || mCost !in 4096..262144 || tCost !in 1..10 || pCost !in 1..16) {
                     throw IllegalArgumentException("Unsupported KDF parameters")
                 }
@@ -387,6 +428,7 @@ class PulseVaultArchiveService(
                                     throw IllegalArgumentException("Archive exceeds safe uncompressed size limit")
                                 }
                                 if (name == "manifest.json") {
+                                    if (manifest != null) throw IllegalArgumentException("Archive has more than one manifest")
                                     manifest = json.decodeFromString<PulseVaultManifest>(bytes.toString(Charsets.UTF_8))
                                 } else if (name.startsWith("photos/")) {
                                     photoBytesMap[name] = bytes
@@ -395,6 +437,9 @@ class PulseVaultArchiveService(
                             zip.closeEntry()
                             entry = zip.nextEntry
                         }
+                        // The zip reader can stop before the last encrypted frame; make sure
+                        // the authenticated end of the archive is really there.
+                        decIn.verifyComplete()
                     }
                 }
 
@@ -523,6 +568,43 @@ class PulseVaultArchiveService(
                                     )
                                 )
                             }
+                            // Merging two vaults can leave two ACTIVE challenges; keep the newest.
+                            val all = edgeDao.getAllChallengesOnce()
+                            val resolved = ChallengeRules.keepNewestActive(all)
+                            resolved.filter { r -> all.first { it.id == r.id } != r }.forEach { edgeDao.upsertChallenge(it) }
+                        }
+                        if (migrated.quests.isNotEmpty()) {
+                            val existing = edgeDao.getAllQuestsOnce().associateBy { it.id }
+                            edgeDao.upsertQuests(
+                                migrated.quests.map { q ->
+                                    val prev = existing[q.id]
+                                    QuestEntity(
+                                        id = q.id,
+                                        weekKey = q.weekKey,
+                                        title = q.title,
+                                        goalType = q.goalType,
+                                        targetCount = q.targetCount.coerceIn(1, 1000),
+                                        progressCount = maxOf(q.progressCount, prev?.progressCount ?: 0).coerceIn(0, q.targetCount.coerceIn(1, 1000)),
+                                        rewardBadgeId = q.rewardBadgeId,
+                                        completedAt = q.completedAt ?: prev?.completedAt
+                                    )
+                                }
+                            )
+                        }
+                        migrated.settings?.let { st ->
+                            val current = db.settingsAndRollupDao().getSettingsOnce() ?: VaultFeatureSettingsEntity()
+                            db.settingsAndRollupDao().upsertSettings(
+                                current.copy(
+                                    isEdgeModeHidden = st.isEdgeModeHidden,
+                                    maxSessionMinutes = st.maxSessionMinutes.coerceIn(5, 180),
+                                    enableBreakNudges = st.enableBreakNudges,
+                                    enableVolumeButtonInput = st.enableVolumeButtonInput,
+                                    enableApproachCue = st.enableApproachCue,
+                                    enablePacedBreathingDefault = st.enablePacedBreathingDefault,
+                                    allowRestDaysInStreak = st.allowRestDaysInStreak,
+                                    blackoutByDefault = st.blackoutByDefault
+                                )
+                            )
                         }
                     }
                 } catch (e: Exception) {
@@ -680,129 +762,5 @@ class PulseVaultArchiveService(
         }
         return out.toByteArray()
     }
-
-    private class ChunkedAeadOutputStream(
-        private val out: OutputStream,
-        private val keyBytes: ByteArray,
-        private val baseNonce: ByteArray,
-        private val headerAad: ByteArray
-    ) : OutputStream() {
-        private val buffer = ByteArray(CHUNK_SIZE)
-        private var pos = 0
-        private var chunkCounter = 0
-        private var closed = false
-
-        override fun write(b: Int) {
-            if (pos == buffer.size) flushChunk(isLast = false)
-            buffer[pos++] = b.toByte()
-        }
-
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            var remaining = len
-            var offset = off
-            while (remaining > 0) {
-                if (pos == buffer.size) flushChunk(isLast = false)
-                val copy = minOf(remaining, buffer.size - pos)
-                System.arraycopy(b, offset, buffer, pos, copy)
-                pos += copy
-                offset += copy
-                remaining -= copy
-            }
-        }
-
-        override fun close() {
-            if (closed) return
-            closed = true
-            flushChunk(isLast = true)
-            buffer.fill(0)
-            out.flush()
-            out.close()
-        }
-
-        private fun flushChunk(isLast: Boolean) {
-            val plain = buffer.copyOfRange(0, pos)
-            pos = 0
-            val nonce = deriveChunkNonce(baseNonce, chunkCounter, isLast)
-            val aad = headerAad + CryptoPrimitives.intToBigEndian(chunkCounter) + byteArrayOf(if (isLast) 1 else 0)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, nonce))
-            cipher.updateAAD(aad)
-            val ct = cipher.doFinal(plain)
-            plain.fill(0)
-            val dos = DataOutputStream(out)
-            dos.writeByte(if (isLast) 1 else 0)
-            dos.writeInt(ct.size)
-            dos.write(ct)
-            chunkCounter++
-        }
-    }
-
-    private class ChunkedAeadInputStream(
-        private val input: DataInputStream,
-        private val keyBytes: ByteArray,
-        private val baseNonce: ByteArray,
-        private val headerAad: ByteArray
-    ) : InputStream() {
-        private var currentChunk = ByteArray(0)
-        private var currentPos = 0
-        private var chunkCounter = 0
-        private var reachedLast = false
-
-        override fun read(): Int {
-            if (!ensureAvailable()) return -1
-            return currentChunk[currentPos++].toInt() and 0xFF
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (!ensureAvailable()) return -1
-            val avail = minOf(len, currentChunk.size - currentPos)
-            System.arraycopy(currentChunk, currentPos, b, off, avail)
-            currentPos += avail
-            return avail
-        }
-
-        override fun close() {
-            currentChunk.fill(0)
-            input.close()
-        }
-
-        private fun ensureAvailable(): Boolean {
-            while (currentPos >= currentChunk.size) {
-                if (reachedLast) return false
-                val flagByte = try {
-                    input.readByte().toInt()
-                } catch (_: EOFException) {
-                    throw IllegalArgumentException("Truncated archive stream")
-                }
-                val isLast = flagByte == 1
-                val ctLen = input.readInt()
-                if (ctLen < 16 || ctLen > CHUNK_SIZE + 1024) {
-                    throw IllegalArgumentException("Corrupt archive chunk size")
-                }
-                val ct = ByteArray(ctLen)
-                input.readFully(ct)
-                val nonce = deriveChunkNonce(baseNonce, chunkCounter, isLast)
-                val aad = headerAad + CryptoPrimitives.intToBigEndian(chunkCounter) + byteArrayOf(if (isLast) 1 else 0)
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, nonce))
-                cipher.updateAAD(aad)
-                currentChunk.fill(0)
-                currentChunk = cipher.doFinal(ct)
-                currentPos = 0
-                chunkCounter++
-                if (isLast) reachedLast = true
-            }
-            return true
-        }
-    }
 }
 
-private fun deriveChunkNonce(baseNonce: ByteArray, counter: Int, isLast: Boolean): ByteArray {
-    val nonce = baseNonce.copyOf()
-    val cBytes = CryptoPrimitives.intToBigEndian(counter)
-    for (i in 0 until 4) {
-        nonce[7 + i] = (nonce[7 + i].toInt() xor cBytes[i].toInt()).toByte()
-    }
-    if (isLast) nonce[11] = (nonce[11].toInt() xor 0x01).toByte()
-    return nonce
-}

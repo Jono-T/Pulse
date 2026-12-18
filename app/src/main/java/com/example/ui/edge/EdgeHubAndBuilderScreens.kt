@@ -72,6 +72,7 @@ fun EdgeModeHubScreen(
 
         when (subTab) {
             0 -> EdgeTrainTab(
+                challengeOdds = activeChallenge?.currentOdds,
                 coachModel = coachModel,
                 cards = cards,
                 programs = programs,
@@ -112,6 +113,7 @@ fun EdgeModeHubScreen(
 
 @Composable
 private fun EdgeTrainTab(
+    challengeOdds: Int?,
     coachModel: CoachModelEntity?,
     cards: List<ChallengeCardEntity>,
     programs: List<ProgramProgressEntity>,
@@ -170,6 +172,13 @@ private fun EdgeTrainTab(
                     ) {
                         Text("Finish Decision Roll", style = MaterialTheme.typography.titleMedium)
                         Switch(checked = useOdds, onCheckedChange = { useOdds = it })
+                    }
+                    if (challengeOdds != null) {
+                        Text(
+                            "Your active challenge sets the odds: $challengeOdds% this session.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
                     }
                     if (useOdds) {
                         Text("Locked Finish Odds: $oddsPercent%", style = MaterialTheme.typography.labelMedium)

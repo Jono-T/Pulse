@@ -30,14 +30,9 @@ import kotlinx.serialization.json.Json
 enum class LockGateMode { UNLOCK, RECOVERY, LEGACY_UNSUPPORTED }
 
 data class SecurityAuditReport(
-    val hasNoInternetPermission: Boolean,
-    val allowBackupDisabled: Boolean,
-    val screenshotsAllowed: Boolean,
-    val overlayProtection: Boolean,
+    val checks: List<SecurityCheck>,
+    val overall: CheckLevel,
     val sqlCipherVersion: String,
-    val keystoreHardwareBacked: Boolean,
-    val keystoreStrongBoxBacked: Boolean,
-    val biometricOnlyKey: Boolean,
     val requestedPermissions: List<String>
 )
 
@@ -125,8 +120,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _kegels = MutableStateFlow<List<KegelSessionEntity>>(emptyList())
     val kegels: StateFlow<List<KegelSessionEntity>> = _kegels.asStateFlow()
 
-    private val _completedSessions = MutableStateFlow<List<EdgeSessionEntity>>(emptyList())
-    val completedSessions: StateFlow<List<EdgeSessionEntity>> = _completedSessions.asStateFlow()
+    /** The few latest sessions, for the post-session comparison picker. */
+    private val _recentSessions = MutableStateFlow<List<EdgeSessionEntity>>(emptyList())
+    val recentSessions: StateFlow<List<EdgeSessionEntity>> = _recentSessions.asStateFlow()
+
+    private val _hourOfDayStats = MutableStateFlow<List<HourOfDayStat>>(emptyList())
+    val hourOfDayStats: StateFlow<List<HourOfDayStat>> = _hourOfDayStats.asStateFlow()
 
     // History filter state
     val searchQuery = MutableStateFlow("")
@@ -343,6 +342,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun onUnlockedInternal() {
         val db = repository.ensureSeeded()
+        // Expire a challenge whose last day passed while the app was closed.
+        runCatching { repository.activeChallengeForSession() }
         val checkpointRow = db.edgeDao().getCheckpointedActiveSession()
         if (checkpointRow?.checkpointJson != null) {
             _pendingCheckpointedSession.value = runCatching {
@@ -369,7 +370,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             launch { db.edgeDao().observeActiveChallenge().collect { _activeChallenge.value = it } }
             launch { db.edgeDao().observeQuestsForWeek(SeedData.currentWeekKey()).collect { _quests.value = it } }
             launch { db.edgeDao().observeKegelSessions().collect { _kegels.value = it } }
-            launch { db.edgeDao().observeCompletedSessions().collect { _completedSessions.value = it } }
+            launch { db.edgeDao().observeRecentCompletedSessions(RECENT_SESSION_LIMIT).collect { _recentSessions.value = it } }
+            launch { db.edgeDao().observeHourOfDayStats().collect { _hourOfDayStats.value = it } }
         }
 
         _isUnlocked.value = true
@@ -402,7 +404,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _activeChallenge.value = null
         _quests.value = emptyList()
         _kegels.value = emptyList()
-        _completedSessions.value = emptyList()
+        _recentSessions.value = emptyList()
+        _hourOfDayStats.value = emptyList()
         _pendingCheckpointedSession.value = null
         _justGeneratedRecoveryCode.value = null
     }
@@ -473,40 +476,58 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runLiveSecurityAudit(activity: FragmentActivity?): SecurityAuditReport {
-        val pm = app.packageManager
-        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
-        }
-        val perms = pkgInfo.requestedPermissions?.toList() ?: emptyList()
-        val noInternet = perms.none { it.contains("INTERNET") || it.contains("NETWORK_STATE") }
-        val allowBackupOff = (app.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP) == 0
-        // Screenshots / Recents previews are intentionally allowed (no FLAG_SECURE).
+    private val _securityReport = MutableStateFlow<SecurityAuditReport?>(null)
+    val securityReport: StateFlow<SecurityAuditReport?> = _securityReport.asStateFlow()
+
+    /**
+     * Rebuilds Security Status. Window flags are read here on the main thread; package info,
+     * the keystore and the SQLCipher PRAGMA are queried on Dispatchers.IO.
+     */
+    fun refreshSecurityStatus(activity: FragmentActivity?) {
         val screenshotsAllowed = activity?.window?.attributes?.flags?.let {
             (it and WindowManager.LayoutParams.FLAG_SECURE) == 0
         } ?: true
         val overlayProtection = activity?.window?.decorView?.filterTouchesWhenObscured ?: false
-        val activeAlias = configFlow.value?.activeKeyAlias ?: KeystoreManager.KEY_ALIAS
-        val ks = keystoreManager.inspectKeyStatus(activeAlias)
-        val sqlVer = repository.dbManager.getCipherVersion()
-        return SecurityAuditReport(
-            hasNoInternetPermission = noInternet,
-            allowBackupDisabled = allowBackupOff,
-            screenshotsAllowed = screenshotsAllowed,
-            overlayProtection = overlayProtection,
-            sqlCipherVersion = sqlVer,
-            keystoreHardwareBacked = ks.isHardwareBacked,
-            keystoreStrongBoxBacked = ks.isStrongBoxBacked,
-            biometricOnlyKey = ks.keyExists && ks.authenticatorsAvailable,
-            requestedPermissions = perms
-        )
+        val snap = configFlow.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val pm = app.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
+            }
+            val perms = pkgInfo.requestedPermissions?.toList() ?: emptyList()
+            val flags = app.applicationInfo.flags
+            val ks = keystoreManager.inspectKeyStatus(snap?.activeKeyAlias ?: KeystoreManager.KEY_ALIAS)
+            val sqlVer = repository.dbManager.getCipherVersion()
+            val checks = SecurityStatus.evaluate(
+                SecurityInputs(
+                    requestedPermissions = perms,
+                    allowBackupDisabled = (flags and ApplicationInfo.FLAG_ALLOW_BACKUP) == 0,
+                    debuggable = (flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0,
+                    overlayProtection = overlayProtection,
+                    screenshotsAllowed = screenshotsAllowed,
+                    keyExists = ks.keyExists,
+                    keyHardwareBacked = ks.isHardwareBacked,
+                    keyStrongBox = ks.isStrongBoxBacked,
+                    strongBiometricEnrolled = ks.authenticatorsAvailable,
+                    keyHierarchyVersion = snap?.keyHierarchyVersion ?: 0,
+                    hasRecoveryKey = snap?.recoveryWrappedSecretB64 != null,
+                    sqlCipherVersion = sqlVer
+                )
+            )
+            _securityReport.value = SecurityAuditReport(checks, SecurityStatus.overall(checks), sqlVer, perms)
+        }
     }
 
     fun clearStatusMessage() {
         _statusMessage.value = null
+    }
+
+    private companion object {
+        /** Post-session comparison offers up to 5 earlier sessions plus the one just saved. */
+        const val RECENT_SESSION_LIMIT = 6
     }
 }
 
