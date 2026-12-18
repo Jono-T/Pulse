@@ -1,7 +1,9 @@
 package com.example.engine
 
+import kotlinx.serialization.Serializable
 import java.util.UUID
 
+@Serializable
 data class FlattenedStep(
     val phase: SessionPhase,
     val durationMillis: Long,
@@ -59,13 +61,14 @@ class SessionEngine(
     private var coachModel: CoachSnapshot? = null
     private var targetBuildSec: Int = 90
     private var approachCueMillis: Long? = null
-    private var nextBreakNudgeMillis: Long = 20L * 60L * 1000L
+    private var nextBreakNudgeMillis: Long = BREAK_NUDGE_INTERVAL_MS
     private var programLevelId: String? = null
     private var routineTemplateId: String? = null
     private var pendingEventBuffer = mutableListOf<LoggedEdgeEvent>()
     private var phaseElapsedInStepMillis: Long = 0L
     private var recoveryStartedMonoMillis: Long? = null
-    private var deckCards: List<Pair<String, String>> = emptyList()
+    private var deck: ChallengeDeck? = null
+    private var lockedFinishRoll: Int? = null
 
     val currentState: SessionLiveState get() = state
 
@@ -198,53 +201,7 @@ class SessionEngine(
         )
     }
 
-    fun flattenBlocks(blocks: List<RoutineBlock>): List<FlattenedStep> {
-        val out = mutableListOf<FlattenedStep>()
-        for (b in blocks) {
-            when (b.type) {
-                RoutineBlockType.REPEAT_GROUP -> {
-                    val times = b.repeatCount.coerceIn(1, 20)
-                    repeat(times) {
-                        out += flattenBlocks(b.children)
-                    }
-                }
-                RoutineBlockType.RANDOM_PICK -> {
-                    if (b.children.isNotEmpty()) {
-                        val chosen = b.children[random.nextInt(b.children.size)]
-                        out += flattenBlocks(listOf(chosen))
-                    }
-                }
-                RoutineBlockType.DECISION, RoutineBlockType.CARD_DRAW -> {
-                    out += FlattenedStep(
-                        phase = if (b.type == RoutineBlockType.DECISION) SessionPhase.DECISION else SessionPhase.BUILD,
-                        durationMillis = 30_000L,
-                        tempoPattern = TempoPattern.CONSTANT,
-                        baseBpm = b.baseBpm,
-                        maxBpm = b.baseBpm,
-                        hapticStyle = HapticStyle.STANDARD
-                    )
-                }
-                else -> {
-                    val sec = random.nextInt(b.minDurationSec.coerceAtLeast(5), b.maxDurationSec.coerceAtLeast(b.minDurationSec))
-                    val phase = when (b.type) {
-                        RoutineBlockType.BUILD -> SessionPhase.BUILD
-                        RoutineBlockType.HOLD -> SessionPhase.HOLD
-                        RoutineBlockType.REST -> SessionPhase.REST
-                        RoutineBlockType.BREATHE -> SessionPhase.BREATHE
-                        RoutineBlockType.KEGEL -> SessionPhase.KEGEL
-                        RoutineBlockType.CARD_DRAW,
-                        RoutineBlockType.DECISION,
-                        RoutineBlockType.REPEAT_GROUP,
-                        RoutineBlockType.RANDOM_PICK -> SessionPhase.BUILD
-                    }
-                    val tempo = runCatching { TempoPattern.valueOf(b.tempoPattern) }.getOrDefault(TempoPattern.CONSTANT)
-                    val hStyle = runCatching { HapticStyle.valueOf(b.hapticStyle) }.getOrDefault(HapticStyle.STANDARD)
-                    out += FlattenedStep(phase, sec * 1000L, tempo, b.baseBpm, (b.baseBpm + 35).coerceAtMost(150), hStyle)
-                }
-            }
-        }
-        return out
-    }
+    fun flattenBlocks(blocks: List<RoutineBlock>): List<FlattenedStep> = RoutineGraph.flatten(blocks, random)
 
     private fun startSessionInternal(
         mode: SessionMode,
@@ -265,9 +222,11 @@ class SessionEngine(
         coachModel = coach
         programLevelId = programId
         routineTemplateId = routineId
-        deckCards = cards
+        deck = if (cards.isEmpty()) null else ChallengeDeck(cards.map { DeckCard(it.first, it.second) }, random)
+        // Finish Decision is rolled now and kept hidden; stopping early or late can't change it.
+        lockedFinishRoll = if (finishOdds >= 0) FinishDecision.lockRoll(random) else null
         maxSessionMillis = maxMinutes.coerceIn(5, 180) * 60L * 1000L
-        nextBreakNudgeMillis = 20L * 60L * 1000L
+        nextBreakNudgeMillis = BREAK_NUDGE_INTERVAL_MS
         lastTickMonoMillis = clock.elapsedRealtime()
         startedWallMillis = clock.currentTimeMillis()
         phaseElapsedInStepMillis = 0L
@@ -320,104 +279,121 @@ class SessionEngine(
             val remApp = appCue - phaseElapsedInStepMillis
             if (remApp > 0L) candidates += remApp
         }
-        return (candidates.minOrNull() ?: 1000L).coerceAtLeast(50L)
+        return (candidates.minOrNull() ?: 1000L).coerceAtLeast(MIN_WAKE_MS)
     }
 
+    /**
+     * Advances the session to "now" on the monotonic clock. Safe to call at any rate: time that
+     * spans several phase boundaries (e.g. a late wake-up) is carried across them step by step,
+     * so no time is lost and events keep correct timestamps.
+     */
     fun advanceTime(): SessionLiveState {
         val now = clock.elapsedRealtime()
         val delta = (now - lastTickMonoMillis).coerceAtLeast(0L)
         lastTickMonoMillis = now
-        if (state.phase == SessionPhase.IDLE || state.phase == SessionPhase.PAUSED || state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.DECISION) {
+        if (state.phase == SessionPhase.IDLE || state.phase == SessionPhase.PAUSED || state.phase == SessionPhase.COMPLETE) {
             return state
         }
 
-        val newActive = state.totalActiveMillis + delta
-        phaseElapsedInStepMillis += delta
-
-        val approachTriggered = state.approachWarningTriggered ||
-            (approachCueMillis != null && state.phase == SessionPhase.BUILD && phaseElapsedInStepMillis >= approachCueMillis!!)
-
-        val breakMsg = if (newActive >= nextBreakNudgeMillis) {
-            nextBreakNudgeMillis += 20L * 60L * 1000L
-            "20-minute wellness check: take a breath, hydrate, and relax your shoulders."
-        } else state.breakNudgeMessage
-
-        var newPhase = state.phase
-        var newPhaseDur = state.phaseDurationMillis
-        var newPhaseRem = state.phaseRemainingMillis
-        var newTempo = state.tempoPattern
-        var newBpm = state.currentBpm
-        var awaitingGate = state.isAwaitingArousalGate
-
-        if (steps.isNotEmpty() && newPhaseDur > 0L) {
-            newPhaseRem = (newPhaseRem - delta).coerceAtLeast(0L)
-            val progress = 1f - (newPhaseRem.toFloat() / newPhaseDur.toFloat())
-            val curStep = steps.getOrNull(stepIndex)
-            if (curStep != null) {
-                newBpm = TempoCalculator.computeBpm(curStep.tempoPattern, progress, curStep.baseBpm, curStep.maxBpm, stepIndex)
-            }
-            if (newPhaseRem == 0L) {
-                // Start-Stop / Squeeze arousal gate on Pause/Rest -> Build transition
-                val isRestPhase = newPhase == SessionPhase.REST || newPhase == SessionPhase.SQUEEZE || newPhase == SessionPhase.BREATHE
-                if ((state.protocolType == ProtocolType.START_STOP || state.protocolType == ProtocolType.SQUEEZE) &&
-                    isRestPhase && state.currentArousal > 3
-                ) {
-                    awaitingGate = true
-                    newPhase = SessionPhase.PAUSED
-                    phaseBeforePause = SessionPhase.BUILD
-                    phaseRemainingBeforePause = 0L
-                    markRecoveryStartedIfNeeded(now)
-                    recordEvent("PAUSE", arousalLevel = state.currentArousal, payload = "AROUSAL_GATE")
-                } else if (stepIndex + 1 < steps.size) {
-                    stepIndex++
-                    val next = steps[stepIndex]
-                    newPhase = next.phase
-                    newPhaseDur = next.durationMillis
-                    newPhaseRem = next.durationMillis
-                    newTempo = next.tempoPattern
-                    newBpm = next.baseBpm
-                    phaseElapsedInStepMillis = 0L
-                    if (state.mode == SessionMode.DECK && newPhase == SessionPhase.BUILD) {
-                        drawNextCard()
-                    }
-                    if (!isRestPhase && next.phase.isRecoveryPhase()) {
-                        markRecoveryStartedIfNeeded(now)
-                    } else if (isRestPhase && !next.phase.isRecoveryPhase()) {
-                        val recSec = consumeRecoverySeconds(now)
-                        if (recSec != null) {
-                            recordEvent("RECOVERY_COMPLETE", arousalLevel = state.currentArousal, payload = "RECOVERY_SEC:$recSec")
-                        }
-                    }
-                    recordEvent("PHASE_CHANGE", payload = newPhase.name)
-                } else {
-                    if (isRestPhase) {
-                        val recSec = consumeRecoverySeconds(now)
-                        if (recSec != null) {
-                            recordEvent("RECOVERY_COMPLETE", arousalLevel = state.currentArousal, payload = "RECOVERY_SEC:$recSec")
-                        }
-                    }
-                    state = state.copy(totalActiveMillis = newActive, breakNudgeMessage = breakMsg)
-                    return stopAndEvaluateDecision()
-                }
-            }
+        // Never run past the wellness cap.
+        var remaining = minOf(delta, (maxSessionMillis - state.totalActiveMillis).coerceAtLeast(0L))
+        while (true) {
+            val timedStep = steps.isNotEmpty() && state.phaseDurationMillis > 0L
+            val slice = if (timedStep) minOf(remaining, state.phaseRemainingMillis) else remaining
+            consumeActiveTime(slice)
+            remaining -= slice
+            if (!timedStep || state.phaseRemainingMillis > 0L) break
+            if (!crossPhaseBoundary(now)) break
+            if (remaining <= 0L) break
         }
 
-        state = state.copy(
-            totalActiveMillis = newActive,
-            phase = newPhase,
-            phaseDurationMillis = newPhaseDur,
-            phaseRemainingMillis = newPhaseRem,
-            tempoPattern = newTempo,
-            currentBpm = newBpm,
-            isAwaitingArousalGate = awaitingGate,
-            approachWarningTriggered = approachTriggered,
-            breakNudgeMessage = breakMsg
-        )
-
-        if (newActive >= maxSessionMillis) {
-            return stopAndEvaluateDecision()
+        if (state.phase != SessionPhase.COMPLETE && state.totalActiveMillis >= maxSessionMillis) {
+            return finishSession()
         }
         return state
+    }
+
+    private fun consumeActiveTime(slice: Long) {
+        val newActive = state.totalActiveMillis + slice
+        phaseElapsedInStepMillis += slice
+
+        var breakMsg = state.breakNudgeMessage
+        if (newActive >= nextBreakNudgeMillis) {
+            nextBreakNudgeMillis += BREAK_NUDGE_INTERVAL_MS
+            breakMsg = "20-minute wellness check: take a breath, hydrate, and relax your shoulders."
+        }
+        val cue = approachCueMillis
+        val approach = state.approachWarningTriggered ||
+            (cue != null && state.phase == SessionPhase.BUILD && phaseElapsedInStepMillis >= cue)
+
+        var rem = state.phaseRemainingMillis
+        var bpm = state.currentBpm
+        if (steps.isNotEmpty() && state.phaseDurationMillis > 0L) {
+            rem = (rem - slice).coerceAtLeast(0L)
+            val progress = 1f - (rem.toFloat() / state.phaseDurationMillis.toFloat())
+            steps.getOrNull(stepIndex)?.let {
+                bpm = TempoCalculator.computeBpm(it.tempoPattern, progress, it.baseBpm, it.maxBpm, stepIndex)
+            }
+        }
+        state = state.copy(
+            totalActiveMillis = newActive,
+            phaseRemainingMillis = rem,
+            currentBpm = bpm,
+            approachWarningTriggered = approach,
+            breakNudgeMessage = breakMsg
+        )
+    }
+
+    /** Handles a step reaching zero. Returns true if the next timed step started. */
+    private fun crossPhaseBoundary(now: Long): Boolean {
+        val isRestPhase = state.phase == SessionPhase.REST ||
+            state.phase == SessionPhase.SQUEEZE ||
+            state.phase == SessionPhase.BREATHE
+
+        // Start-Stop / Squeeze: don't resume building until self-reported arousal is back to ~3/10.
+        if ((state.protocolType == ProtocolType.START_STOP || state.protocolType == ProtocolType.SQUEEZE) &&
+            isRestPhase && state.currentArousal > AROUSAL_GATE_LEVEL
+        ) {
+            phaseBeforePause = SessionPhase.BUILD
+            phaseRemainingBeforePause = 0L
+            markRecoveryStartedIfNeeded(now)
+            state = state.copy(phase = SessionPhase.PAUSED, isAwaitingArousalGate = true)
+            recordEvent("PAUSE", arousalLevel = state.currentArousal, payload = "AROUSAL_GATE")
+            return false
+        }
+
+        if (stepIndex + 1 < steps.size) {
+            stepIndex++
+            val next = steps[stepIndex]
+            phaseElapsedInStepMillis = 0L
+            state = state.copy(
+                phase = next.phase,
+                phaseDurationMillis = next.durationMillis,
+                phaseRemainingMillis = next.durationMillis,
+                tempoPattern = next.tempoPattern,
+                currentBpm = next.baseBpm
+            )
+            if (state.mode == SessionMode.DECK && next.phase == SessionPhase.BUILD) {
+                drawNextCard()
+            }
+            if (!isRestPhase && next.phase.isRecoveryPhase()) {
+                markRecoveryStartedIfNeeded(now)
+            } else if (isRestPhase && !next.phase.isRecoveryPhase()) {
+                consumeRecoverySeconds(now)?.let {
+                    recordEvent("RECOVERY_COMPLETE", arousalLevel = state.currentArousal, payload = "RECOVERY_SEC:$it")
+                }
+            }
+            recordEvent("PHASE_CHANGE", payload = next.phase.name)
+            return true
+        }
+
+        if (isRestPhase) {
+            consumeRecoverySeconds(now)?.let {
+                recordEvent("RECOVERY_COMPLETE", arousalLevel = state.currentArousal, payload = "RECOVERY_SEC:$it")
+            }
+        }
+        finishSession()
+        return false
     }
 
     fun recordEdge(): SessionLiveState {
@@ -536,19 +512,17 @@ class SessionEngine(
 
     fun stopAndEvaluateDecision(): SessionLiveState {
         advanceTime()
+        return finishSession()
+    }
+
+    /**
+     * Ends the session without touching the clock (so it can't recurse through [advanceTime]),
+     * revealing the Finish Decision that was locked at start.
+     */
+    private fun finishSession(): SessionLiveState {
         if (state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.IDLE) return state
-        if (state.finishOutcome != null || state.finishOddsPercent < 0) {
-            val outcome = state.finishOutcome ?: FinishOutcome.NOT_USED
-            state = state.copy(finishOutcome = outcome)
-            return completeSession()
-        }
-        val roll = random.nextInt(100)
-        val allowed = roll < state.finishOddsPercent
-        val outcome = if (allowed) FinishOutcome.ALLOWED else FinishOutcome.DENIED
-        state = state.copy(
-            phase = SessionPhase.DECISION,
-            finishOutcome = outcome
-        )
+        val outcome = state.finishOutcome ?: FinishDecision.outcome(lockedFinishRoll, state.finishOddsPercent)
+        state = state.copy(finishOutcome = outcome)
         return completeSession()
     }
 
@@ -569,10 +543,9 @@ class SessionEngine(
     }
 
     fun drawNextCard() {
-        if (deckCards.isEmpty()) return
-        val chosen = deckCards[random.nextInt(deckCards.size)]
-        recordEvent("CARD_DRAWN", payload = chosen.first)
-        state = state.copy(currentCardTitle = chosen.first, currentCardInstruction = chosen.second)
+        val chosen = deck?.draw() ?: return
+        recordEvent("CARD_DRAWN", payload = chosen.title)
+        state = state.copy(currentCardTitle = chosen.title, currentCardInstruction = chosen.instruction)
     }
 
     fun dismissBreakNudge() {
@@ -600,9 +573,20 @@ class SessionEngine(
         finishOutcome = state.finishOutcome?.name,
         currentStepIndex = stepIndex,
         cardTitle = state.currentCardTitle,
-        cardInstruction = state.currentCardInstruction
+        cardInstruction = state.currentCardInstruction,
+        steps = steps,
+        phaseDurationMillis = state.phaseDurationMillis,
+        phaseBeforePause = if (state.phase == SessionPhase.PAUSED) phaseBeforePause.name else null,
+        awaitingArousalGate = state.isAwaitingArousalGate,
+        lockedFinishRoll = lockedFinishRoll,
+        deckCards = deck?.cards ?: emptyList(),
+        deckRemaining = deck?.remaining() ?: emptyList()
     )
 
+    /**
+     * Rebuilds a session after a crash or lock. It always comes back PAUSED; resuming continues
+     * the same step list, deck order and locked Finish Decision.
+     */
     fun restoreFromCheckpoint(cp: SessionCheckpoint, pastEvents: List<LoggedEdgeEvent>, coach: CoachSnapshot?): SessionLiveState {
         pendingEventBuffer.clear()
         coachModel = coach
@@ -610,11 +594,26 @@ class SessionEngine(
         routineTemplateId = cp.routineTemplateId
         startedWallMillis = cp.startedAtWallMillis
         lastTickMonoMillis = clock.elapsedRealtime()
-        stepIndex = cp.currentStepIndex
-        val restoredPhase = runCatching { SessionPhase.valueOf(cp.phase) }.getOrDefault(SessionPhase.PAUSED)
-        phaseBeforePause = if (restoredPhase == SessionPhase.PAUSED) SessionPhase.BUILD else restoredPhase
+        steps = cp.steps
+        stepIndex = if (steps.isEmpty()) 0 else cp.currentStepIndex.coerceIn(0, steps.lastIndex)
+        phaseElapsedInStepMillis = 0L
+        lockedFinishRoll = cp.lockedFinishRoll
+        deck = if (cp.deckCards.isEmpty()) null else ChallengeDeck(cp.deckCards, random, cp.deckRemaining)
+        approachCueMillis = coach?.let { (it.medianTimeToEdgeSec * 0.85 * 1000L).toLong() }
+        targetBuildSec = ((steps.firstOrNull { it.phase == SessionPhase.BUILD }?.durationMillis ?: 90_000L) / 1000L).toInt()
+        nextBreakNudgeMillis = ((cp.accumulatedActiveMillis / BREAK_NUDGE_INTERVAL_MS) + 1) * BREAK_NUDGE_INTERVAL_MS
+
+        val savedPhase = runCatching { SessionPhase.valueOf(cp.phase) }.getOrDefault(SessionPhase.PAUSED)
+        val beforePause = cp.phaseBeforePause?.let { runCatching { SessionPhase.valueOf(it) }.getOrNull() }
+        phaseBeforePause = when {
+            savedPhase != SessionPhase.PAUSED -> savedPhase
+            beforePause != null && beforePause != SessionPhase.PAUSED -> beforePause
+            else -> SessionPhase.BUILD
+        }
         phaseRemainingBeforePause = cp.phaseRemainingMillis
-        recoveryStartedMonoMillis = if (restoredPhase.isRecoveryPhase()) lastTickMonoMillis else null
+        recoveryStartedMonoMillis = if (phaseBeforePause.isRecoveryPhase() || savedPhase == SessionPhase.PAUSED) lastTickMonoMillis else null
+
+        val restoredOutcome = cp.finishOutcome?.let { runCatching { FinishOutcome.valueOf(it) }.getOrNull() }
         state = SessionLiveState(
             sessionId = cp.sessionId,
             entryId = cp.entryId,
@@ -622,14 +621,16 @@ class SessionEngine(
             protocolType = cp.protocolType?.let { runCatching { ProtocolType.valueOf(it) }.getOrNull() },
             tempoPattern = runCatching { TempoPattern.valueOf(cp.tempoPattern) }.getOrDefault(TempoPattern.CONSTANT),
             phase = SessionPhase.PAUSED,
-            phaseDurationMillis = cp.phaseRemainingMillis,
+            phaseDurationMillis = cp.phaseDurationMillis.takeIf { it > 0L } ?: cp.phaseRemainingMillis,
             phaseRemainingMillis = cp.phaseRemainingMillis,
             totalActiveMillis = cp.accumulatedActiveMillis,
             edgeCount = cp.edgeCount,
             closeCallCount = cp.closeCallCount,
             currentArousal = cp.currentArousal,
+            isAwaitingArousalGate = cp.awaitingArousalGate,
             finishOddsPercent = cp.finishOddsPercent,
             oddsHidden = cp.oddsHidden,
+            finishOutcome = restoredOutcome?.takeIf { it == FinishOutcome.LOST_CONTROL },
             lostControl = cp.lostControl,
             currentCardTitle = cp.cardTitle,
             currentCardInstruction = cp.cardInstruction,
@@ -665,5 +666,11 @@ class SessionEngine(
         )
         pendingEventBuffer.add(ev)
         state = state.copy(events = state.events + ev)
+    }
+
+    private companion object {
+        const val BREAK_NUDGE_INTERVAL_MS = 20L * 60L * 1000L
+        const val AROUSAL_GATE_LEVEL = 3
+        const val MIN_WAKE_MS = 50L
     }
 }
