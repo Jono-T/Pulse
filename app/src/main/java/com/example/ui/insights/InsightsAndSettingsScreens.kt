@@ -11,6 +11,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -28,11 +30,12 @@ import com.example.security.LauncherAlias
 import com.example.security.PasswordStrengthEvaluator
 import com.example.security.VaultConfigSnapshot
 import com.example.ui.SecurityAuditReport
+import com.example.security.CheckLevel
+import com.example.security.SecurityCheck
 import com.example.ui.components.LocalSuppressNextStopLock
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemePreset
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -44,26 +47,10 @@ fun InsightsScreen(
     techniqueStats: List<TechniqueStatsEntity>,
     coachModel: CoachModelEntity?,
     programs: List<ProgramProgressEntity>,
-    completedSessions: List<EdgeSessionEntity>,
+    hourOfDayStats: List<HourOfDayStat>,
     isEdgeModeHidden: Boolean
 ) {
-    val bestTimeOfDay = remember(completedSessions) {
-        if (completedSessions.isEmpty()) "Insufficient data"
-        else {
-            val buckets = completedSessions.groupBy { s ->
-                val hr = Calendar.getInstance().apply { timeInMillis = s.startedAt }.get(Calendar.HOUR_OF_DAY)
-                when (hr) {
-                    in 5..11 -> "Morning"
-                    in 12..17 -> "Afternoon"
-                    in 18..22 -> "Evening"
-                    else -> "Late Night"
-                }
-            }
-            val top = buckets.maxByOrNull { (_, list) -> list.map { it.controlScore }.average() }
-            if (top == null) "Insufficient data"
-            else "${top.key} (avg ${top.value.map { it.controlScore }.average().toInt()}/100)"
-        }
-    }
+    val bestTimeOfDay = remember(hourOfDayStats) { RollupMath.bestTimeOfDay(hourOfDayStats) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -257,7 +244,7 @@ fun SettingsAndSecurityScreen(
     config: VaultConfigSnapshot,
     featureSettings: VaultFeatureSettingsEntity,
     activeChallenge: ChallengeEntity?,
-    auditReport: SecurityAuditReport,
+    auditReport: SecurityAuditReport?,
     isBusy: Boolean,
     onUpdateTheme: (ThemePreset, AccentPalette) -> Unit,
     onSwitchAlias: (LauncherAlias) -> Unit,
@@ -301,15 +288,21 @@ fun SettingsAndSecurityScreen(
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Live Security Audit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    AuditRow("INTERNET permission absent", auditReport.hasNoInternetPermission)
-                    AuditRow("Cloud auto-backup disabled", auditReport.allowBackupDisabled)
-                    AuditRow("Screenshots & Recents previews allowed (no FLAG_SECURE)", auditReport.screenshotsAllowed)
-                    AuditRow("Overlay / tapjacking protection", auditReport.overlayProtection)
-                    AuditRow("Keystore hardware-backed", auditReport.keystoreHardwareBacked)
-                    AuditRow("StrongBox secure element", auditReport.keystoreStrongBoxBacked)
-                    AuditRow("Biometric-only hardware key (no passphrase)", auditReport.biometricOnlyKey)
-                    Text("SQLCipher Engine: ${auditReport.sqlCipherVersion}", style = MaterialTheme.typography.labelMedium)
+                    Text("Security Status", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    if (auditReport == null) {
+                        Text("Checking…", style = MaterialTheme.typography.bodyMedium)
+                        return@Column
+                    }
+                    Text(
+                        when (auditReport.overall) {
+                            CheckLevel.FAIL -> "Needs attention"
+                            CheckLevel.WARN -> "Good, with notes"
+                            else -> "All protections active"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = levelColor(auditReport.overall)
+                    )
+                    auditReport.checks.forEach { SecurityCheckRow(it) }
                     Text(
                         "Manifest permissions: ${auditReport.requestedPermissions.joinToString { it.substringAfterLast('.') }.ifEmpty { "None" }}",
                         style = MaterialTheme.typography.labelSmall,
@@ -465,18 +458,6 @@ fun SettingsAndSecurityScreen(
 }
 
 @Composable
-private fun AuditRow(label: String, passed: Boolean) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Text(
-            if (passed) "VERIFIED" else "CHECK",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-        )
-    }
-}
-
-@Composable
 private fun SettingSwitchRow(
     title: String,
     subtitle: String,
@@ -494,5 +475,34 @@ private fun SettingSwitchRow(
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier)
+    }
+}
+
+@Composable
+private fun levelColor(level: CheckLevel): Color = when (level) {
+    CheckLevel.PASS -> MaterialTheme.colorScheme.primary
+    CheckLevel.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
+    CheckLevel.WARN -> MaterialTheme.colorScheme.tertiary
+    CheckLevel.FAIL -> MaterialTheme.colorScheme.error
+}
+
+@Composable
+private fun SecurityCheckRow(check: SecurityCheck) {
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            when (check.level) {
+                CheckLevel.PASS -> "✓"
+                CheckLevel.INFO -> "i"
+                CheckLevel.WARN -> "!"
+                CheckLevel.FAIL -> "✕"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = levelColor(check.level),
+            modifier = Modifier.semantics { contentDescription = check.level.name.lowercase() }
+        )
+        Column {
+            Text(check.title, style = MaterialTheme.typography.bodyMedium)
+            Text(check.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

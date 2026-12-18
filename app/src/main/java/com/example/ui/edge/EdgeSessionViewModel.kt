@@ -72,6 +72,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private var activeApproachCueEnabled: Boolean = true
     private var sessionStartedWallMillis: Long = 0L
     private var lastPhaseObserved: SessionPhase = SessionPhase.IDLE
+    private val pinThrottle = PinAttemptThrottle { android.os.SystemClock.elapsedRealtime() }
     private var sessionLoopJob: Job? = null
     private var checkpointLoopJob: Job? = null
     private var lastLayoutKey: SessionLiveState? = null
@@ -101,12 +102,13 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     fun startFreeSession(odds: Int, oddsHidden: Boolean, settings: VaultFeatureSettingsEntity) {
         viewModelScope.launch {
             val coach = repository.getCoachSnapshot()
+            val sessionOdds = ChallengeRules.sessionOdds(repository.activeChallengeForSession(), odds)
             prepareAudioAndDisplay(settings)
             activeProgramId = null
             activeRoutineId = null
             sessionStartedWallMillis = System.currentTimeMillis()
             val st = engine.startFreeSession(
-                finishOddsPercent = odds,
+                finishOddsPercent = sessionOdds,
                 oddsHidden = oddsHidden,
                 maxMinutes = settings.maxSessionMinutes,
                 coach = coach,
@@ -128,6 +130,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         viewModelScope.launch {
             val coach = repository.getCoachSnapshot()
+            val sessionOdds = ChallengeRules.sessionOdds(repository.activeChallengeForSession(), odds)
             prepareAudioAndDisplay(settings)
             activeProgramId = programId
             activeRoutineId = null
@@ -136,7 +139,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 preset = preset,
                 tempo = tempo,
                 rounds = rounds,
-                finishOddsPercent = odds,
+                finishOddsPercent = sessionOdds,
                 oddsHidden = oddsHidden,
                 maxMinutes = settings.maxSessionMinutes,
                 coach = coach,
@@ -157,13 +160,14 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
         viewModelScope.launch {
             val coach = repository.getCoachSnapshot()
+            val sessionOdds = ChallengeRules.sessionOdds(repository.activeChallengeForSession(), odds)
             prepareAudioAndDisplay(settings)
             activeProgramId = null
             activeRoutineId = null
             sessionStartedWallMillis = System.currentTimeMillis()
             val st = engine.startDeckSession(
                 cards = enabled,
-                finishOddsPercent = odds,
+                finishOddsPercent = sessionOdds,
                 oddsHidden = oddsHidden,
                 maxMinutes = settings.maxSessionMinutes,
                 coach = coach,
@@ -188,6 +192,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
         viewModelScope.launch {
             val coach = repository.getCoachSnapshot()
+            val sessionOdds = ChallengeRules.sessionOdds(repository.activeChallengeForSession(), odds)
             prepareAudioAndDisplay(settings)
             activeProgramId = null
             activeRoutineId = template.id
@@ -196,7 +201,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 routineId = template.id,
                 blocks = blocks,
                 cards = cards.filter { it.isEnabled }.map { it.title to it.instructionText },
-                finishOddsPercent = odds,
+                finishOddsPercent = sessionOdds,
                 oddsHidden = oddsHidden,
                 maxMinutes = settings.maxSessionMinutes,
                 coach = coach,
@@ -654,7 +659,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     fun startChallenge(title: String, desc: String, days: Int, sessions: Int, odds: Int, partnerPin: String?) {
         viewModelScope.launch {
-            repository.startMultiDayChallenge(
+            val error = repository.startMultiDayChallenge(
                 title = title,
                 description = desc,
                 targetDays = days,
@@ -662,25 +667,32 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 initialOdds = odds,
                 partnerPinChars = partnerPin?.takeIf { it.isNotBlank() }?.toCharArray()
             )
-            _edgeActionMessage.value = "Started challenge: $title"
+            _edgeActionMessage.value = error ?: "Started challenge: ${title.trim()}"
         }
     }
 
     fun endChallengeEarly(challenge: ChallengeEntity, partnerPin: String?, onResult: (Boolean, String) -> Unit) {
         viewModelScope.launch {
             if (challenge.isPartnerControlled) {
+                val wait = pinThrottle.secondsUntilAllowed(challenge.id)
+                if (wait > 0) {
+                    onResult(false, "Too many wrong PINs. Try again in ${wait}s.")
+                    return@launch
+                }
                 if (partnerPin.isNullOrBlank()) {
                     onResult(false, "Partner PIN required")
                     return@launch
                 }
                 val ok = repository.verifyPartnerPin(challenge, partnerPin.toCharArray())
                 if (!ok) {
+                    pinThrottle.recordFailure(challenge.id)
                     onResult(false, "Incorrect Partner PIN")
                     return@launch
                 }
+                pinThrottle.recordSuccess(challenge.id)
             }
             val db = repository.ensureSeeded()
-            db.edgeDao().upsertChallenge(challenge.copy(status = "ENDED_EARLY"))
+            db.edgeDao().upsertChallenge(challenge.copy(status = ChallengeRules.STATUS_ENDED_EARLY))
             onResult(true, "Challenge marked as ended early.")
         }
     }

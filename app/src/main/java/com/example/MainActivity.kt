@@ -230,7 +230,8 @@ private fun PulseUnlockedApp(
     val activeChallenge by vaultVm.activeChallenge.collectAsStateWithLifecycle()
     val quests by vaultVm.quests.collectAsStateWithLifecycle()
     val kegels by vaultVm.kegels.collectAsStateWithLifecycle()
-    val completedSessions by vaultVm.completedSessions.collectAsStateWithLifecycle()
+    val recentSessions by vaultVm.recentSessions.collectAsStateWithLifecycle()
+    val hourOfDayStats by vaultVm.hourOfDayStats.collectAsStateWithLifecycle()
 
     val recoveryBanner by vaultVm.justGeneratedRecoveryCode.collectAsStateWithLifecycle()
     val promptExportBanner by vaultVm.promptExportAfterRecovery.collectAsStateWithLifecycle()
@@ -292,7 +293,7 @@ private fun PulseUnlockedApp(
             audioCuesEnabled = audioCuesEnabled,
             ambientSound = ambientSound,
             awaitingPostSave = awaitingPostSave,
-            completedSessions = completedSessions,
+            completedSessions = recentSessions,
             replayEvents = replayEvents,
             compareEvents = compareEvents,
             onTapEdge = { edgeVm.onEdgeTap() },
@@ -458,12 +459,13 @@ private fun PulseUnlockedApp(
                             techniqueStats = techniqueStats,
                             coachModel = coachModel,
                             programs = programs,
-                            completedSessions = completedSessions,
+                            hourOfDayStats = hourOfDayStats,
                             isEdgeModeHidden = settings.isEdgeModeHidden
                         )
                         PulseTab.SETTINGS -> {
                             val snap = config ?: return@Box
-                            val audit = remember(settings, snap) { vaultVm.runLiveSecurityAudit(activity) }
+                            LaunchedEffect(settings, snap) { vaultVm.refreshSecurityStatus(activity) }
+                            val audit by vaultVm.securityReport.collectAsStateWithLifecycle()
                             SettingsAndSecurityScreen(
                                 config = snap,
                                 featureSettings = settings,

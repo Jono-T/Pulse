@@ -419,31 +419,18 @@ class PulseRepository(
             if (highControlCount >= 10) unlockAchievement(edgeDao, "ach_perfect_hold_10", now)
 
             val quests = edgeDao.getAllQuestsOnce().filter { it.weekKey == weekKey && it.completedAt == null }
-            val updatedQuests = quests.map { q ->
-                val inc = when (q.goalType) {
-                    "GUIDED_SESSIONS" -> if (liveState.mode.name in setOf("GUIDED", "PROTOCOL", "PROGRAM")) 1 else 0
-                    "CLOSE_CALLS" -> summary.closeCallCount
-                    else -> 0
-                }
-                val newProg = (q.progressCount + inc).coerceAtMost(q.targetCount)
-                q.copy(progressCount = newProg, completedAt = if (newProg >= q.targetCount) now else null)
+            val updatedQuests = quests.mapNotNull { q ->
+                val inc = QuestRules.sessionIncrement(q.goalType, liveState.mode.name, summary.closeCallCount)
+                val (updated, justDone) = QuestRules.advance(q, inc, now)
+                if (justDone && q.rewardBadgeId != null) unlockAchievement(edgeDao, q.rewardBadgeId, now)
+                updated.takeIf { it != q }
             }
             if (updatedQuests.isNotEmpty()) edgeDao.upsertQuests(updatedQuests)
 
-            // Multi-day Challenge Progress
+            // Multi-day Challenge Progress (a session after the last day expires it instead)
             val activeChallenge = edgeDao.getActiveChallengeOnce()
             if (activeChallenge != null) {
-                val nextDone = activeChallenge.completedSessions + 1
-                val nextOdds = (activeChallenge.currentOdds + 10).coerceAtMost(100)
-                val completed = nextDone >= activeChallenge.targetSessions
-                edgeDao.upsertChallenge(
-                    activeChallenge.copy(
-                        completedSessions = nextDone,
-                        currentOdds = nextOdds,
-                        lastFinishAllowedAt = if (outcomeName == "ALLOWED") now else activeChallenge.lastFinishAllowedAt,
-                        status = if (completed) "COMPLETED" else "ACTIVE"
-                    )
-                )
+                edgeDao.upsertChallenge(ChallengeRules.applyCompletedSession(activeChallenge, now, outcomeName))
             }
         }
     }
@@ -459,21 +446,19 @@ class PulseRepository(
             )
             val dayKey = SeedData.currentDayKey(now)
             val prevDaily = rollupDao.getDailyRollup(dayKey)
+            val kegelsAlreadyToday = prevDaily?.kegelCount ?: 0
             rollupDao.upsertDailyRollup(
                 prevDaily?.copy(kegelCount = prevDaily.kegelCount + 1)
                     ?: DailyRollupEntity(dayKey, 0, 0, 0, 0, 0f, 1)
             )
             val weekKey = SeedData.currentWeekKey(now)
-            val quests = edgeDao.getAllQuestsOnce().filter { it.weekKey == weekKey && it.goalType == "KEGEL_DAYS" && it.completedAt == null }
-            if (quests.isNotEmpty()) {
-                val updated = quests.map { q ->
-                    val np = (q.progressCount + 1).coerceAtMost(q.targetCount)
-                    val done = np >= q.targetCount
-                    if (done && q.rewardBadgeId != null) unlockAchievement(edgeDao, q.rewardBadgeId, now)
-                    q.copy(progressCount = np, completedAt = if (done) now else null)
-                }
-                edgeDao.upsertQuests(updated)
+            val quests = edgeDao.getAllQuestsOnce().filter { it.weekKey == weekKey && it.completedAt == null }
+            val updated = quests.mapNotNull { q ->
+                val (next, justDone) = QuestRules.advance(q, QuestRules.kegelIncrement(q.goalType, kegelsAlreadyToday), now)
+                if (justDone && q.rewardBadgeId != null) unlockAchievement(edgeDao, q.rewardBadgeId, now)
+                next.takeIf { it != q }
             }
+            if (updated.isNotEmpty()) edgeDao.upsertQuests(updated)
         }
     }
 
@@ -491,6 +476,23 @@ class PulseRepository(
         return CoachSnapshot(c.medianTimeToEdgeSec, c.medianRecoverySec, c.spreadTimeToEdgeSec, c.sampleCount, c.suggestedBuildSec)
     }
 
+    /**
+     * The ACTIVE challenge a new session should follow, after expiring it if its last day
+     * has passed. Null when no challenge is running.
+     */
+    suspend fun activeChallengeForSession(now: Long = System.currentTimeMillis()): ChallengeEntity? {
+        val edgeDao = ensureSeeded().edgeDao()
+        val active = edgeDao.getActiveChallengeOnce() ?: return null
+        val checked = ChallengeRules.expireIfOverdue(active, now)
+        if (checked != active) edgeDao.upsertChallenge(checked)
+        return checked.takeIf { it.status == ChallengeRules.STATUS_ACTIVE }
+    }
+
+    /**
+     * Starts a challenge. Returns an error message instead of starting when the input is
+     * invalid or another challenge is still running. The Partner PIN, if set, is stored only
+     * as an Argon2id hash with its own salt; hashing runs off the main thread.
+     */
     suspend fun startMultiDayChallenge(
         title: String,
         description: String,
@@ -498,62 +500,75 @@ class PulseRepository(
         targetSessions: Int,
         initialOdds: Int,
         partnerPinChars: CharArray?
-    ) {
-        val db = ensureSeeded()
-        var saltB64: String? = null
-        var hashB64: String? = null
-        val isPartner = partnerPinChars != null && partnerPinChars.isNotEmpty()
-        if (partnerPinChars != null && partnerPinChars.isNotEmpty()) {
-            val salt = CryptoPrimitives.randomBytes(16)
-            val pwBytes = CryptoPrimitives.charsToUtf8Bytes(partnerPinChars)
-            val hash = try {
-                Argon2Kdf.deriveArgon2id(pwBytes, salt, 2, 32768, Argon2Kdf.recommendedParallelism())
-            } finally {
-                pwBytes.fill(0)
-                CryptoPrimitives.zeroize(partnerPinChars)
+    ): String? {
+        val pin = partnerPinChars?.takeIf { it.isNotEmpty() }
+        try {
+            ChallengeRules.validateNewChallenge(title, targetDays, targetSessions, initialOdds)?.let { return it }
+            if (pin != null && !PinAttemptThrottle.isValidPin(pin)) {
+                return "Partner PIN must be ${PinAttemptThrottle.MIN_PIN_DIGITS}-${PinAttemptThrottle.MAX_PIN_DIGITS} digits"
             }
-            saltB64 = android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP)
-            hashB64 = android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP)
-            hash.fill(0)
-        }
-        db.edgeDao().upsertChallenge(
-            ChallengeEntity(
-                id = UUID.randomUUID().toString(),
-                title = title,
-                description = description,
-                rulesJson = "{\"targetDays\":$targetDays,\"targetSessions\":$targetSessions}",
-                isPartnerControlled = isPartner,
-                partnerPinSaltB64 = saltB64,
-                partnerPinHashB64 = hashB64,
-                startedAt = System.currentTimeMillis(),
-                targetDays = targetDays,
-                completedSessions = 0,
-                targetSessions = targetSessions,
-                currentOdds = initialOdds,
-                lastFinishAllowedAt = null,
-                status = "ACTIVE"
+            if (activeChallengeForSession() != null) return "Finish or end the current challenge first"
+
+            var saltB64: String? = null
+            var hashB64: String? = null
+            if (pin != null) {
+                val salt = CryptoPrimitives.randomBytes(16)
+                val hash = hashPartnerPin(pin, salt)
+                saltB64 = android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP)
+                hashB64 = android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP)
+                hash.fill(0)
+            }
+            ensureSeeded().edgeDao().upsertChallenge(
+                ChallengeEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = title.trim().take(60),
+                    description = description.trim().take(280),
+                    rulesJson = "{\"targetDays\":$targetDays,\"targetSessions\":$targetSessions}",
+                    isPartnerControlled = pin != null,
+                    partnerPinSaltB64 = saltB64,
+                    partnerPinHashB64 = hashB64,
+                    startedAt = System.currentTimeMillis(),
+                    targetDays = targetDays,
+                    completedSessions = 0,
+                    targetSessions = targetSessions,
+                    currentOdds = initialOdds,
+                    lastFinishAllowedAt = null,
+                    status = ChallengeRules.STATUS_ACTIVE
+                )
             )
-        )
+            return null
+        } finally {
+            partnerPinChars?.let { CryptoPrimitives.zeroize(it) }
+        }
     }
 
     suspend fun verifyPartnerPin(challenge: ChallengeEntity, pinChars: CharArray): Boolean {
-        val saltB64 = challenge.partnerPinSaltB64 ?: return !challenge.isPartnerControlled
-        val hashB64 = challenge.partnerPinHashB64 ?: return !challenge.isPartnerControlled
-        val salt = android.util.Base64.decode(saltB64, android.util.Base64.NO_WRAP)
-        val expected = android.util.Base64.decode(hashB64, android.util.Base64.NO_WRAP)
-        val pwBytes = CryptoPrimitives.charsToUtf8Bytes(pinChars)
-        return try {
-            val actual = Argon2Kdf.deriveArgon2id(pwBytes, salt, 2, 32768, Argon2Kdf.recommendedParallelism())
-            try {
+        try {
+            val saltB64 = challenge.partnerPinSaltB64 ?: return !challenge.isPartnerControlled
+            val hashB64 = challenge.partnerPinHashB64 ?: return !challenge.isPartnerControlled
+            val salt = android.util.Base64.decode(saltB64, android.util.Base64.NO_WRAP)
+            val expected = android.util.Base64.decode(hashB64, android.util.Base64.NO_WRAP)
+            val actual = hashPartnerPin(pinChars, salt)
+            return try {
                 CryptoPrimitives.constantTimeEquals(actual, expected)
             } finally {
                 actual.fill(0)
             }
         } finally {
-            pwBytes.fill(0)
             CryptoPrimitives.zeroize(pinChars)
         }
     }
+
+    /** Argon2id (t=2, m=32 MiB) on Dispatchers.Default so the UI thread never runs it. */
+    private suspend fun hashPartnerPin(pin: CharArray, salt: ByteArray): ByteArray =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val pwBytes = CryptoPrimitives.charsToUtf8Bytes(pin)
+            try {
+                Argon2Kdf.deriveArgon2id(pwBytes, salt, 2, 32768, Argon2Kdf.recommendedParallelism())
+            } finally {
+                pwBytes.fill(0)
+            }
+        }
 
     suspend fun rebuildRollupsAndCoach() {
         val db = ensureSeeded()
