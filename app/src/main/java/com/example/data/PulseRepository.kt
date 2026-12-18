@@ -10,6 +10,7 @@ import com.example.engine.LoggedEdgeEvent
 import com.example.engine.SessionCheckpoint
 import com.example.engine.SessionLiveState
 import com.example.media.PhotoVaultManager
+import com.example.security.Argon2Kdf
 import com.example.security.CryptoPrimitives
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -485,7 +486,7 @@ class PulseRepository(
             val salt = CryptoPrimitives.randomBytes(16)
             val pwBytes = CryptoPrimitives.charsToUtf8Bytes(partnerPinChars)
             val hash = try {
-                CryptoPrimitives.deriveArgon2id(pwBytes, salt, 2, 32768, CryptoPrimitives.recommendedArgonParallelism())
+                Argon2Kdf.deriveArgon2id(pwBytes, salt, 2, 32768, Argon2Kdf.recommendedParallelism())
             } finally {
                 pwBytes.fill(0)
                 CryptoPrimitives.zeroize(partnerPinChars)
@@ -521,7 +522,7 @@ class PulseRepository(
         val expected = android.util.Base64.decode(hashB64, android.util.Base64.NO_WRAP)
         val pwBytes = CryptoPrimitives.charsToUtf8Bytes(pinChars)
         return try {
-            val actual = CryptoPrimitives.deriveArgon2id(pwBytes, salt, 2, 32768, CryptoPrimitives.recommendedArgonParallelism())
+            val actual = Argon2Kdf.deriveArgon2id(pwBytes, salt, 2, 32768, Argon2Kdf.recommendedParallelism())
             try {
                 CryptoPrimitives.constantTimeEquals(actual, expected)
             } finally {

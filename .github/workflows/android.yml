@@ -1,0 +1,98 @@
+name: Android build & audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Throwaway CI-only signing material; real keys never live in the repo.
+  STORE_PASSWORD: ci-throwaway
+  KEY_PASSWORD: ci-throwaway
+  BUILD_TASKS: >-
+    :app:assembleDebug :app:assembleRelease :app:assembleBenchmark
+    :app:testDebugUnitTest
+    :app:verifyDebugManifestSecurity :app:verifyReleaseManifestSecurity
+    :baselineprofile:assemble
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # only used to commit bootstrapped lockfiles on same-repo PRs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref }}
+
+      - uses: gradle/actions/wrapper-validation@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Create throwaway signing keystores
+        run: |
+          keytool -genkeypair -v -keystore debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 3650
+          keytool -genkeypair -v -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+            -alias upload -dname "CN=CI,O=Pulse,C=US" -keyalg RSA -keysize 2048 -validity 3650
+
+      - name: Detect dependency-verification bootstrap
+        id: mode
+        run: |
+          if grep -q "<components>" gradle/verification-metadata.xml && [ -f app/gradle.lockfile ]; then
+            echo "bootstrap=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "bootstrap=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build, test & audit (verified dependencies)
+        if: steps.mode.outputs.bootstrap == 'false'
+        run: ./gradlew $BUILD_TASKS --stacktrace
+
+      - name: Build, test & audit (writing lockfiles + verification metadata)
+        if: steps.mode.outputs.bootstrap == 'true'
+        run: ./gradlew $BUILD_TASKS --write-locks --write-verification-metadata sha256 --stacktrace
+
+      - name: Commit bootstrapped lockfiles
+        if: >-
+          steps.mode.outputs.bootstrap == 'true' && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gradle/verification-metadata.xml
+          git add -- '*.lockfile'
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+          else
+            git commit -m "Bootstrap Gradle dependency locks and verification metadata"
+            git push origin HEAD:${{ github.head_ref }}
+          fi
+
+      - name: Manifest audit reports
+        if: always()
+        run: cat app/build/reports/manifest-audit/*.txt || true
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            app/build/reports
+            app/build/outputs/mapping
+          retention-days: 7

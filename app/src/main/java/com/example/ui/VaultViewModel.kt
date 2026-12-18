@@ -26,16 +26,18 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
-import javax.crypto.Cipher
+
+enum class LockGateMode { UNLOCK, RECOVERY, LEGACY_UNSUPPORTED }
 
 data class SecurityAuditReport(
     val hasNoInternetPermission: Boolean,
     val allowBackupDisabled: Boolean,
-    val flagSecureActive: Boolean,
+    val screenshotsAllowed: Boolean,
+    val overlayProtection: Boolean,
     val sqlCipherVersion: String,
     val keystoreHardwareBacked: Boolean,
     val keystoreStrongBoxBacked: Boolean,
-    val strictModeEnabled: Boolean,
+    val biometricOnlyKey: Boolean,
     val requestedPermissions: List<String>
 )
 
@@ -150,64 +152,44 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var collectionJob: kotlinx.coroutines.Job? = null
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun beginInitialSetup(
-        activity: FragmentActivity,
-        strictMode: Boolean,
-        passphraseChars: CharArray?
-    ) {
-        _lockError.value = null
-        val cipherInit = keystoreManager.initEncryptCipher()
-        when (cipherInit) {
-            is CipherInitResult.Ready -> {
-                BiometricAuthHelper.authenticateWithCrypto(
-                    activity = activity,
-                    title = "Create Pulse Hardware Vault",
-                    subtitle = "Bind encryption key to your biometric / device credential",
-                    cipher = cipherInit.cipher,
-                    onSuccess = { authedCipher ->
-                        completeInitialSetup(authedCipher, strictMode, passphraseChars, fallbackOnly = false)
-                    },
-                    onError = { err, _ ->
-                        CryptoPrimitives.zeroize(passphraseChars)
-                        _lockError.value = err
-                    }
-                )
-            }
-            CipherInitResult.NoDeviceLockEnrolled -> {
-                if (passphraseChars == null || passphraseChars.isEmpty()) {
-                    _lockError.value = "No device lock screen detected. Enter a Vault Passphrase to protect your vault."
-                    return
-                }
-                completeInitialSetup(null, strictMode = true, passphraseChars = passphraseChars, fallbackOnly = true)
-            }
-            is CipherInitResult.Error -> {
-                CryptoPrimitives.zeroize(passphraseChars)
-                _lockError.value = cipherInit.message
-            }
-            else -> {
-                CryptoPrimitives.zeroize(passphraseChars)
-                _lockError.value = "Unable to initialize Keystore key"
-            }
-        }
-    }
+    /** Lock-gate screen the user should see; drives the biometric-only flow. */
+    private val _lockGateMode = MutableStateFlow(LockGateMode.UNLOCK)
+    val lockGateMode: StateFlow<LockGateMode> = _lockGateMode.asStateFlow()
 
-    private fun completeInitialSetup(
-        cipher: Cipher?,
-        strictMode: Boolean,
-        passphraseChars: CharArray?,
-        fallbackOnly: Boolean
-    ) {
-        viewModelScope.launch {
-            _isDerivingKey.value = true
-            try {
-                val recCode = keySession.initializeVault(cipher, passphraseChars, strictMode, fallbackOnly)
-                _justGeneratedRecoveryCode.value = recCode
-                onUnlockedInternal()
-            } catch (e: Exception) {
-                _lockError.value = e.message ?: "Setup failed"
-            } finally {
-                _isDerivingKey.value = false
-            }
+    fun biometricAvailability(): BiometricAvailability = keystoreManager.biometricAvailability()
+
+    fun beginInitialSetup(activity: FragmentActivity) {
+        _lockError.value = null
+        when (val cipherInit = keystoreManager.initEncryptCipher()) {
+            is CipherInitResult.Ready -> BiometricAuthHelper.authenticateWithCrypto(
+                activity = activity,
+                title = "Create your Pulse vault",
+                subtitle = "Bind the vault key to your fingerprint or face",
+                negativeButtonText = "Cancel",
+                cipher = cipherInit.cipher,
+                onSuccess = { authedCipher ->
+                    viewModelScope.launch {
+                        _isDerivingKey.value = true
+                        try {
+                            _justGeneratedRecoveryCode.value = keySession.initializeVault(authedCipher)
+                            onUnlockedInternal()
+                        } catch (e: Exception) {
+                            keystoreManager.deleteWrapKey()
+                            _lockError.value = e.message ?: "Setup failed"
+                        } finally {
+                            _isDerivingKey.value = false
+                        }
+                    }
+                },
+                onFailure = { failure ->
+                    keystoreManager.deleteWrapKey()
+                    _lockError.value = describe(failure)
+                }
+            )
+            CipherInitResult.NoDeviceLockEnrolled ->
+                _lockError.value = "Enroll a fingerprint or face (Class 3) in system Settings to create your vault."
+            is CipherInitResult.Error -> _lockError.value = cipherInit.message
+            else -> _lockError.value = "Unable to create the hardware key"
         }
     }
 
@@ -216,151 +198,146 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _promptExportAfterRecovery.value = false
     }
 
-    fun beginUnlock(activity: FragmentActivity, passphraseChars: CharArray?) {
+    fun showRecoveryEntry(show: Boolean) {
+        _lockError.value = null
+        _lockGateMode.value = if (show) LockGateMode.RECOVERY else LockGateMode.UNLOCK
+    }
+
+    fun beginUnlock(activity: FragmentActivity) {
+        if (_isDerivingKey.value) return
         _lockError.value = null
         viewModelScope.launch {
             val snap = configStore.snapshot()
-            if (snap.isDeviceCredentialOnlyFallback) {
-                _isDerivingKey.value = true
-                val res = keySession.unlockWithCrypto(null, passphraseChars)
-                _isDerivingKey.value = false
-                handleUnlockOutcome(res)
+            if (snap.isLegacyPassphraseVault) {
+                _lockGateMode.value = LockGateMode.LEGACY_UNSUPPORTED
                 return@launch
             }
-
-            val ivB64 = snap.wrappedSecretIvB64
-            if (ivB64 == null) {
-                CryptoPrimitives.zeroize(passphraseChars)
+            val iv = snap.wrappedSecretIvB64?.let { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+            if (iv == null) {
                 _lockError.value = "Missing wrapped key IV"
                 return@launch
             }
-            val iv = android.util.Base64.decode(ivB64, android.util.Base64.NO_WRAP)
             when (val init = keystoreManager.initDecryptCipher(iv, snap.activeKeyAlias)) {
-                is CipherInitResult.Ready -> {
-                    BiometricAuthHelper.authenticateWithCrypto(
-                        activity = activity,
-                        title = "Unlock Pulse",
-                        subtitle = if (snap.isStrictModeEnabled) "Step 1: Biometric verification" else "Verify to unwrap vault key",
-                        cipher = init.cipher,
-                        onSuccess = { authedCipher ->
-                            viewModelScope.launch {
-                                _isDerivingKey.value = true
-                                val res = keySession.unlockWithCrypto(authedCipher, passphraseChars)
-                                _isDerivingKey.value = false
-                                handleUnlockOutcome(res)
-                            }
-                        },
-                        onError = { err, _ ->
-                            CryptoPrimitives.zeroize(passphraseChars)
-                            _lockError.value = err
+                is CipherInitResult.Ready -> BiometricAuthHelper.authenticateWithCrypto(
+                    activity = activity,
+                    title = "Unlock Pulse",
+                    subtitle = "Verify to unwrap your vault key",
+                    negativeButtonText = "Use Recovery Key",
+                    cipher = init.cipher,
+                    onSuccess = { authedCipher ->
+                        viewModelScope.launch {
+                            _isDerivingKey.value = true
+                            val res = keySession.unlockWithBiometricCipher(authedCipher)
+                            _isDerivingKey.value = false
+                            handleUnlockOutcome(res)
                         }
-                    )
-                }
+                    },
+                    onFailure = { failure ->
+                        if (failure is BiometricFailure.UseRecovery) {
+                            showRecoveryEntry(true)
+                        } else {
+                            _lockError.value = describe(failure)
+                        }
+                    }
+                )
                 CipherInitResult.KeyInvalidated, CipherInitResult.KeyMissing -> {
-                    CryptoPrimitives.zeroize(passphraseChars)
                     _keyInvalidated.value = true
-                    _lockError.value = "Biometric enrollment changed and invalidated the hardware key. Recover using your Recovery Code."
+                    _lockGateMode.value = LockGateMode.RECOVERY
+                    _lockError.value = "Your biometric enrollment changed, which invalidated the hardware key. Enter your Recovery Key."
                 }
                 CipherInitResult.NoDeviceLockEnrolled -> {
-                    CryptoPrimitives.zeroize(passphraseChars)
                     _keyInvalidated.value = true
-                    _lockError.value = "Device lock removed. Use your Recovery Code to unlock and re-secure."
+                    _lockGateMode.value = LockGateMode.RECOVERY
+                    _lockError.value = "No Class 3 biometric is enrolled. Re-enroll, then enter your Recovery Key to re-bind the vault."
                 }
-                is CipherInitResult.Error -> {
-                    CryptoPrimitives.zeroize(passphraseChars)
-                    _lockError.value = init.message
-                }
+                is CipherInitResult.Error -> _lockError.value = init.message
             }
         }
     }
 
-    fun recoverWithCode(
-        activity: FragmentActivity,
-        recoveryCode: String,
-        passphraseChars: CharArray?
-    ) {
+    fun recoverWithCode(activity: FragmentActivity, recoveryCode: String) {
         _lockError.value = null
+        if (RecoveryCodeUtil.normalizeCode(recoveryCode).length != RecoveryCodeUtil.CODE_LENGTH) {
+            _lockError.value = "A Recovery Key has ${RecoveryCodeUtil.CODE_LENGTH} letters and digits."
+            return
+        }
         viewModelScope.launch {
             val currentAlias = configStore.snapshot().activeKeyAlias
             val pendingAlias = keystoreManager.standbyAlias(currentAlias)
-            val encInit = keystoreManager.initEncryptCipher(pendingAlias)
-            when (encInit) {
-                is CipherInitResult.Ready -> {
-                    BiometricAuthHelper.authenticateWithCrypto(
-                        activity = activity,
-                        title = "Re-bind Hardware Key",
-                        subtitle = "Authenticate to re-wrap your recovered vault key",
-                        cipher = encInit.cipher,
-                        onSuccess = { authedCipher ->
-                            viewModelScope.launch {
-                                _isDerivingKey.value = true
-                                val res = keySession.recoverWithCodeAndRewrap(
-                                    recoveryCodeInput = recoveryCode,
-                                    newEncryptCipher = authedCipher,
-                                    passphraseChars = passphraseChars,
-                                    passphraseOnlyFallback = false,
-                                    newKeyAlias = pendingAlias
-                                )
-                                _isDerivingKey.value = false
-                                if (res is UnlockOutcome.Unlocked) {
-                                    _keyInvalidated.value = false
-                                    _promptExportAfterRecovery.value = true
-                                }
-                                handleUnlockOutcome(res)
+            when (val encInit = keystoreManager.initEncryptCipher(pendingAlias)) {
+                is CipherInitResult.Ready -> BiometricAuthHelper.authenticateWithCrypto(
+                    activity = activity,
+                    title = "Re-bind hardware key",
+                    subtitle = "Verify to protect your recovered vault with your current biometrics",
+                    negativeButtonText = "Cancel",
+                    cipher = encInit.cipher,
+                    onSuccess = { authedCipher ->
+                        viewModelScope.launch {
+                            _isDerivingKey.value = true
+                            val res = keySession.recoverWithCodeAndRewrap(
+                                recoveryCodeInput = recoveryCode,
+                                newEncryptCipher = authedCipher,
+                                newKeyAlias = pendingAlias
+                            )
+                            _isDerivingKey.value = false
+                            if (res is UnlockOutcome.Unlocked) {
+                                _keyInvalidated.value = false
+                                _promptExportAfterRecovery.value = true
+                            } else {
+                                keystoreManager.deleteWrapKey(pendingAlias)
                             }
-                        },
-                        onError = { err, _ ->
-                            keystoreManager.deleteWrapKey(pendingAlias)
-                            CryptoPrimitives.zeroize(passphraseChars)
-                            _lockError.value = err
+                            handleUnlockOutcome(res)
                         }
-                    )
-                }
-                CipherInitResult.NoDeviceLockEnrolled -> {
-                    _isDerivingKey.value = true
-                    val res = keySession.recoverWithCodeAndRewrap(
-                        recoveryCodeInput = recoveryCode,
-                        newEncryptCipher = null,
-                        passphraseChars = passphraseChars,
-                        passphraseOnlyFallback = true,
-                        newKeyAlias = currentAlias
-                    )
-                    _isDerivingKey.value = false
-                    if (res is UnlockOutcome.Unlocked) {
-                        _keyInvalidated.value = false
-                        _promptExportAfterRecovery.value = true
+                    },
+                    onFailure = { failure ->
+                        keystoreManager.deleteWrapKey(pendingAlias)
+                        _lockError.value = describe(failure)
                     }
-                    handleUnlockOutcome(res)
-                }
-                is CipherInitResult.Error -> {
-                    CryptoPrimitives.zeroize(passphraseChars)
-                    _lockError.value = encInit.message
-                }
-                else -> {
-                    CryptoPrimitives.zeroize(passphraseChars)
-                    _lockError.value = "Recovery initialization error"
-                }
+                )
+                CipherInitResult.NoDeviceLockEnrolled ->
+                    _lockError.value = "Enroll a fingerprint or face (Class 3) first. The recovered vault is re-bound to it."
+                is CipherInitResult.Error -> _lockError.value = encInit.message
+                else -> _lockError.value = "Recovery initialization error"
             }
         }
+    }
+
+    /** Irreversible: destroys keys, database and photos. Only offered for unsupported legacy vaults. */
+    fun resetVault() {
+        viewModelScope.launch {
+            lockVaultNow()
+            keySession.cryptoShredVault()
+            _keyInvalidated.value = false
+            _lockError.value = null
+            _lockGateMode.value = LockGateMode.UNLOCK
+        }
+    }
+
+    private fun describe(failure: BiometricFailure): String? = when (failure) {
+        BiometricFailure.Cancelled -> null
+        BiometricFailure.UseRecovery -> null
+        is BiometricFailure.LockedOut ->
+            if (failure.permanent) "Biometrics are locked. Unlock your phone with its screen lock to re-enable them, or use your Recovery Key."
+            else "Too many attempts. Try again in a moment."
+        is BiometricFailure.Error -> failure.message
     }
 
     private suspend fun handleUnlockOutcome(outcome: UnlockOutcome) {
         when (outcome) {
-            UnlockOutcome.Unlocked -> onUnlockedInternal()
+            is UnlockOutcome.Unlocked -> {
+                outcome.rotatedRecoveryCode?.let { _justGeneratedRecoveryCode.value = it }
+                _lockGateMode.value = LockGateMode.UNLOCK
+                onUnlockedInternal()
+            }
             UnlockOutcome.KeyInvalidated -> {
                 _keyInvalidated.value = true
-                _lockError.value = "Hardware key invalidated after biometric enrollment change. Enter Recovery Code."
+                _lockGateMode.value = LockGateMode.RECOVERY
+                _lockError.value = "Hardware key invalidated after a biometric enrollment change. Enter your Recovery Key."
             }
-            is UnlockOutcome.LockedOut -> {
-                _lockError.value = "Too many failed attempts. Wait ${outcome.remainingSeconds}s before retrying."
-            }
-            UnlockOutcome.WipedAfterMaxAttempts -> {
-                _lockError.value = "Maximum failed attempts reached. Vault keys and encrypted data have been crypto-shredded."
-            }
-            is UnlockOutcome.Failed -> {
-                val extra = outcome.attemptsRemaining?.let { " ($it attempts remaining before wipe)" } ?: ""
-                _lockError.value = "${outcome.message}$extra"
-            }
+            is UnlockOutcome.LockedOut ->
+                _lockError.value = "Too many incorrect Recovery Keys. Wait ${outcome.remainingSeconds}s before retrying."
+            UnlockOutcome.LegacyPassphraseVault -> _lockGateMode.value = LockGateMode.LEGACY_UNSUPPORTED
+            is UnlockOutcome.Failed -> _lockError.value = outcome.message
         }
     }
 
@@ -479,86 +456,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun configureStrictMode(
-        activity: FragmentActivity,
-        enable: Boolean,
-        passphraseChars: CharArray?,
-        wipeAfter: Int
-    ) {
-        viewModelScope.launch {
-            val currentAlias = configStore.snapshot().activeKeyAlias
-            val pendingAlias = keystoreManager.standbyAlias(currentAlias)
-            when (val encInit = keystoreManager.initEncryptCipher(pendingAlias)) {
-                is CipherInitResult.Ready -> {
-                    BiometricAuthHelper.authenticateWithCrypto(
-                        activity = activity,
-                        title = if (enable) "Enable Strict Mode" else "Update Vault Security",
-                        subtitle = "Re-wrap hardware key for updated mode",
-                        cipher = encInit.cipher,
-                        onSuccess = { cipher ->
-                            runStrictModeRotation(enable, passphraseChars, wipeAfter, cipher, pendingAlias)
-                        },
-                        onError = { err, _ ->
-                            keystoreManager.deleteWrapKey(pendingAlias)
-                            CryptoPrimitives.zeroize(passphraseChars)
-                            _statusMessage.value = err
-                        }
-                    )
-                }
-                CipherInitResult.NoDeviceLockEnrolled -> {
-                    if (!enable || passphraseChars == null || passphraseChars.isEmpty()) {
-                        CryptoPrimitives.zeroize(passphraseChars)
-                        _statusMessage.value = "Enable a device lock screen / biometric before switching to Standard Mode."
-                        return@launch
-                    }
-                    runStrictModeRotation(enable, passphraseChars, wipeAfter, null, currentAlias)
-                }
-                is CipherInitResult.Error -> {
-                    CryptoPrimitives.zeroize(passphraseChars)
-                    _statusMessage.value = encInit.message
-                }
-                CipherInitResult.KeyInvalidated, CipherInitResult.KeyMissing -> {
-                    CryptoPrimitives.zeroize(passphraseChars)
-                    _statusMessage.value = "Hardware key unavailable or invalidated. Re-authenticate or recover with Recovery Code."
-                }
-            }
-        }
-    }
-
-    private fun runStrictModeRotation(
-        enable: Boolean,
-        passphraseChars: CharArray?,
-        wipeAfter: Int,
-        cipher: Cipher?,
-        targetKeyAlias: String
-    ) {
-        viewModelScope.launch {
-            _isDerivingKey.value = true
-            try {
-                val newRec = keySession.configureStrictModeWhileUnlocked(
-                    enable = enable,
-                    newPassphraseChars = passphraseChars,
-                    wipeAfterFailures = wipeAfter,
-                    encryptCipherForRewrap = cipher,
-                    newKeyAlias = targetKeyAlias,
-                    onMasterKeyRotated = { oldM, newM ->
-                        repository.rotateMasterKeyData(oldM, newM)
-                    }
-                )
-                _justGeneratedRecoveryCode.value = newRec
-                _statusMessage.value = if (enable) "Strict Mode enabled. Save your new Recovery Code." else "Strict Mode updated."
-            } catch (e: Exception) {
-                val currentAlias = runCatching { configStore.snapshot().activeKeyAlias }.getOrNull()
-                if (cipher != null && targetKeyAlias != currentAlias) {
-                    keystoreManager.deleteWrapKey(targetKeyAlias)
-                }
-                _statusMessage.value = e.message ?: "Failed to update Strict Mode"
-            } finally {
-                _isDerivingKey.value = false
-            }
-        }
-    }
-
     fun exportArchive(uri: Uri, passwordChars: CharArray) {
         viewModelScope.launch {
             _isDerivingKey.value = true
@@ -599,21 +496,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val perms = pkgInfo.requestedPermissions?.toList() ?: emptyList()
         val noInternet = perms.none { it.contains("INTERNET") || it.contains("NETWORK_STATE") }
         val allowBackupOff = (app.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP) == 0
-        val flagSecure = activity?.window?.attributes?.flags?.let {
-            (it and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        // Screenshots / Recents previews are intentionally allowed (no FLAG_SECURE).
+        val screenshotsAllowed = activity?.window?.attributes?.flags?.let {
+            (it and WindowManager.LayoutParams.FLAG_SECURE) == 0
         } ?: true
+        val overlayProtection = activity?.window?.decorView?.filterTouchesWhenObscured ?: false
         val activeAlias = configFlow.value?.activeKeyAlias ?: KeystoreManager.KEY_ALIAS
         val ks = keystoreManager.inspectKeyStatus(activeAlias)
         val sqlVer = repository.dbManager.getCipherVersion()
-        val strict = configFlow.value?.isStrictModeEnabled ?: false
         return SecurityAuditReport(
             hasNoInternetPermission = noInternet,
             allowBackupDisabled = allowBackupOff,
-            flagSecureActive = flagSecure,
+            screenshotsAllowed = screenshotsAllowed,
+            overlayProtection = overlayProtection,
             sqlCipherVersion = sqlVer,
             keystoreHardwareBacked = ks.isHardwareBacked,
             keystoreStrongBoxBacked = ks.isStrongBoxBacked,
-            strictModeEnabled = strict,
+            biometricOnlyKey = ks.keyExists && ks.authenticatorsAvailable,
             requestedPermissions = perms
         )
     }

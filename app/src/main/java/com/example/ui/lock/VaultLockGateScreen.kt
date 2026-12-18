@@ -15,23 +15,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.security.PasswordStrengthEvaluator
+import com.example.security.BiometricAvailability
 import com.example.security.VaultConfigSnapshot
+import com.example.ui.LockGateMode
 
+/**
+ * Biometric-only lock gate. There is no passphrase field anywhere: unlock is
+ * BiometricPrompt(CryptoObject), and the Recovery Key is only for a Keystore key that was
+ * invalidated by a biometric enrollment change.
+ */
 @Composable
 fun VaultLockGateScreen(
     config: VaultConfigSnapshot,
+    mode: LockGateMode,
+    biometricAvailability: BiometricAvailability,
     isDerivingKey: Boolean,
     errorMessage: String?,
     keyInvalidated: Boolean,
-    noDeviceLockAvailable: Boolean,
-    onSetupVault: (strictMode: Boolean, passphrase: String) -> Unit,
-    onUnlockVault: (passphrase: String?) -> Unit,
-    onRecoverVault: (recoveryCode: String, passphrase: String?) -> Unit
+    onSetupVault: () -> Unit,
+    onUnlockVault: () -> Unit,
+    onShowRecovery: (Boolean) -> Unit,
+    onRecoverVault: (recoveryCode: String) -> Unit,
+    onResetVault: () -> Unit
 ) {
     val bgBrush = Brush.radialGradient(
         colors = listOf(
@@ -39,6 +49,13 @@ fun VaultLockGateScreen(
             MaterialTheme.colorScheme.background
         )
     )
+
+    // Prompt immediately each time the gate appears so unlock is a single touch.
+    val canAutoPrompt = config.isInitialized && mode == LockGateMode.UNLOCK && !keyInvalidated &&
+        biometricAvailability == BiometricAvailability.Available
+    LaunchedEffect(canAutoPrompt) {
+        if (canAutoPrompt) onUnlockVault()
+    }
 
     Box(
         modifier = Modifier
@@ -60,40 +77,37 @@ fun VaultLockGateScreen(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 tonalElevation = 2.dp
             ) {
-                Box(
-                    modifier = Modifier.padding(18.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(modifier = Modifier.padding(18.dp), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.Lock,
-                        contentDescription = "Pulse cryptographic lock",
+                        contentDescription = "Pulse lock",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(34.dp)
                     )
                 }
             }
 
-            if (!config.isInitialized) {
-                VaultInitialSetupCard(
+            when {
+                config.isLegacyPassphraseVault || mode == LockGateMode.LEGACY_UNSUPPORTED ->
+                    LegacyVaultCard(isBusy = isDerivingKey, onResetVault = onResetVault)
+                !config.isInitialized -> VaultInitialSetupCard(
+                    biometricAvailability = biometricAvailability,
                     isDerivingKey = isDerivingKey,
-                    noDeviceLockAvailable = noDeviceLockAvailable,
                     errorMessage = errorMessage,
                     onSetupVault = onSetupVault
                 )
-            } else if (keyInvalidated) {
-                VaultRecoveryCard(
-                    isStrict = config.isStrictModeEnabled || config.isDeviceCredentialOnlyFallback,
+                mode == LockGateMode.RECOVERY || keyInvalidated -> VaultRecoveryCard(
                     isDerivingKey = isDerivingKey,
                     errorMessage = errorMessage,
-                    onRecover = onRecoverVault
+                    onRecover = onRecoverVault,
+                    onCancel = if (keyInvalidated) null else ({ onShowRecovery(false) })
                 )
-            } else {
-                VaultUnlockCard(
-                    config = config,
+                else -> VaultUnlockCard(
+                    biometricAvailability = biometricAvailability,
                     isDerivingKey = isDerivingKey,
                     errorMessage = errorMessage,
                     onUnlock = onUnlockVault,
-                    onSwitchToRecovery = onRecoverVault
+                    onShowRecovery = { onShowRecovery(true) }
                 )
             }
         }
@@ -102,23 +116,14 @@ fun VaultLockGateScreen(
 
 @Composable
 private fun VaultInitialSetupCard(
+    biometricAvailability: BiometricAvailability,
     isDerivingKey: Boolean,
-    noDeviceLockAvailable: Boolean,
     errorMessage: String?,
-    onSetupVault: (strictMode: Boolean, passphrase: String) -> Unit
+    onSetupVault: () -> Unit
 ) {
-    var strictMode by remember { mutableStateOf(noDeviceLockAvailable) }
-    var passphrase by remember { mutableStateOf("") }
-    var confirmPassphrase by remember { mutableStateOf("") }
-    val strength = remember(passphrase) { PasswordStrengthEvaluator.evaluate(passphrase) }
-
+    Text("Create your Pulse vault", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
     Text(
-        text = "Initialize Pulse Vault",
-        style = MaterialTheme.typography.headlineMedium,
-        textAlign = TextAlign.Center
-    )
-    Text(
-        text = "Zero network permissions. Hardware-bound SQLCipher database & encrypted media storage.",
+        "No network access. Your journal is encrypted with a hardware key that only your fingerprint or face can release.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center
@@ -129,70 +134,22 @@ private fun VaultInitialSetupCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Strict Mode Passphrase", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (noDeviceLockAvailable) "Required because no device lock screen is enrolled."
-                        else "Require Keystore biometric + an app-specific Argon2id passphrase.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = strictMode,
-                    onCheckedChange = { if (!noDeviceLockAvailable) strictMode = it },
-                    modifier = Modifier.testTag("setup_strict_switch")
-                )
-            }
-
-            if (strictMode) {
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Vault Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("setup_passphrase_input")
-                )
-                LinearProgressIndicator(
-                    progress = { (strength.score + 1) / 5f },
-                    modifier = Modifier.fillMaxWidth()
-                )
+            val blocker = biometricBlockerText(biometricAvailability)
+            if (blocker != null) {
+                Text(blocker, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            } else {
                 Text(
-                    "Strength: ${strength.label} • ${strength.feedback}",
-                    style = MaterialTheme.typography.labelSmall,
+                    "After setup you'll get a one-time Recovery Key. Keep it offline: it's the only way back in if your enrolled biometrics change.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
-                    value = confirmPassphrase,
-                    onValueChange = { confirmPassphrase = it },
-                    label = { Text("Confirm Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
-
             if (errorMessage != null) {
                 Text(errorMessage, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-
             Button(
-                onClick = { onSetupVault(strictMode, passphrase) },
-                enabled = !isDerivingKey && (!strictMode || (passphrase.length >= 8 && passphrase == confirmPassphrase)),
+                onClick = onSetupVault,
+                enabled = !isDerivingKey && blocker == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
@@ -201,9 +158,9 @@ private fun VaultInitialSetupCard(
                 if (isDerivingKey) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text("Deriving Argon2id Vault Keys…")
+                    Text("Creating vault…")
                 } else {
-                    Text(if (noDeviceLockAvailable) "Create Passphrase Vault" else "Bind Keystore & Unlock")
+                    Text("Set up with biometrics")
                 }
             }
         }
@@ -212,30 +169,15 @@ private fun VaultInitialSetupCard(
 
 @Composable
 private fun VaultUnlockCard(
-    config: VaultConfigSnapshot,
+    biometricAvailability: BiometricAvailability,
     isDerivingKey: Boolean,
     errorMessage: String?,
-    onUnlock: (passphrase: String?) -> Unit,
-    onSwitchToRecovery: (recoveryCode: String, passphrase: String?) -> Unit
+    onUnlock: () -> Unit,
+    onShowRecovery: () -> Unit
 ) {
-    var passphrase by remember { mutableStateOf("") }
-    var showRecovery by remember { mutableStateOf(false) }
-
-    if (showRecovery) {
-        VaultRecoveryCard(
-            isStrict = config.isStrictModeEnabled || config.isDeviceCredentialOnlyFallback,
-            isDerivingKey = isDerivingKey,
-            errorMessage = errorMessage,
-            onRecover = onSwitchToRecovery,
-            onCancel = { showRecovery = false }
-        )
-        return
-    }
-
-    Text("Pulse Vault Locked", style = MaterialTheme.typography.headlineMedium)
+    Text("Pulse is locked", style = MaterialTheme.typography.headlineMedium)
     Text(
-        if (config.isStrictModeEnabled) "Strict Mode: Hardware Keystore + Argon2id Passphrase required"
-        else "Cryptographic unlock via hardware Keystore",
+        "Touch the sensor or look at your phone to unlock.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center
@@ -246,32 +188,16 @@ private fun VaultUnlockCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (config.isStrictModeEnabled || config.isDeviceCredentialOnlyFallback) {
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Vault Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("unlock_passphrase_input")
-                )
+            val blocker = biometricBlockerText(biometricAvailability)
+            if (blocker != null) {
+                Text(blocker, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-
             if (errorMessage != null) {
                 Text(errorMessage, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-
             Button(
-                onClick = {
-                    val pw = passphrase
-                    passphrase = ""
-                    onUnlock(pw.ifEmpty { null })
-                },
-                enabled = !isDerivingKey && (!(config.isStrictModeEnabled || config.isDeviceCredentialOnlyFallback) || passphrase.isNotEmpty()),
+                onClick = onUnlock,
+                enabled = !isDerivingKey && blocker == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
@@ -280,17 +206,16 @@ private fun VaultUnlockCard(
                 if (isDerivingKey) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text("Deriving Key (Argon2id)…")
+                    Text("Unlocking…")
                 } else {
-                    Text(if (config.isDeviceCredentialOnlyFallback) "Unlock with Passphrase" else "Unlock Vault")
+                    Text("Unlock with biometrics")
                 }
             }
-
             TextButton(
-                onClick = { showRecovery = true },
+                onClick = onShowRecovery,
                 modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
             ) {
-                Text("Recovery Code")
+                Text("Use Recovery Key")
             }
         }
     }
@@ -298,21 +223,19 @@ private fun VaultUnlockCard(
 
 @Composable
 private fun VaultRecoveryCard(
-    isStrict: Boolean,
     isDerivingKey: Boolean,
     errorMessage: String?,
-    onRecover: (recoveryCode: String, passphrase: String?) -> Unit,
-    onCancel: (() -> Unit)? = null
+    onRecover: (recoveryCode: String) -> Unit,
+    onCancel: (() -> Unit)?
 ) {
     var recoveryCode by remember { mutableStateOf("") }
-    var passphrase by remember { mutableStateOf("") }
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-        Text("Vault Key Recovery", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Recover your vault", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
     }
     Text(
-        "Enter your 32-character Recovery Code to restore your vault and bind a fresh Keystore key.",
+        "Enter the 32-character Recovery Key you saved at setup. You'll then confirm with your current biometrics to bind a fresh hardware key.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center
@@ -326,36 +249,80 @@ private fun VaultRecoveryCard(
             OutlinedTextField(
                 value = recoveryCode,
                 onValueChange = { recoveryCode = it },
-                label = { Text("Recovery Code (XXXX-XXXX-…)") },
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                label = { Text("Recovery Key (XXXX-XXXX-…)") },
+                // Password keyboard type: IMEs don't learn or suggest from this field.
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    capitalization = KeyboardCapitalization.Characters,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done
+                ),
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("recovery_code_input")
             )
-            if (isStrict) {
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Vault Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
             if (errorMessage != null) {
                 Text(errorMessage, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
             Button(
-                onClick = { onRecover(recoveryCode, passphrase.ifEmpty { null }) },
+                onClick = {
+                    val code = recoveryCode
+                    recoveryCode = ""
+                    onRecover(code)
+                },
                 enabled = !isDerivingKey && recoveryCode.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("recover_vault_button")
             ) {
-                Text(if (isDerivingKey) "Recovering…" else "Recover & Re-Bind Vault")
+                Text(if (isDerivingKey) "Recovering…" else "Recover and re-bind")
             }
             if (onCancel != null) {
                 TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
-                    Text("Back to Unlock")
+                    Text("Back to biometric unlock")
                 }
             }
         }
     }
+}
+
+@Composable
+private fun LegacyVaultCard(isBusy: Boolean, onResetVault: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    Text("Vault needs a reset", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+    Text(
+        "This vault was created with Strict Mode or a passphrase-only fallback, which Pulse no longer supports. " +
+            "Its key includes that passphrase, so it can't be opened with biometrics alone. Export it from the previous build first, then reset here.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center
+    )
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = confirm, onCheckedChange = { confirm = it })
+                Text("I understand this permanently deletes every entry, session and photo.")
+            }
+            Button(
+                onClick = onResetVault,
+                enabled = confirm && !isBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            ) {
+                Text("Erase and start over")
+            }
+        }
+    }
+}
+
+private fun biometricBlockerText(availability: BiometricAvailability): String? = when (availability) {
+    BiometricAvailability.Available -> null
+    BiometricAvailability.NoneEnrolled ->
+        "Enroll a fingerprint or face in system Settings. Pulse unlocks with Class 3 biometrics only."
+    BiometricAvailability.NoHardware ->
+        "This device has no Class 3 (strong) biometric sensor, which Pulse requires."
+    BiometricAvailability.SecurityUpdateRequired ->
+        "A security update is required before biometrics can be used."
+    BiometricAvailability.TemporarilyUnavailable ->
+        "Biometrics are temporarily unavailable. Try again shortly."
 }

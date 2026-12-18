@@ -262,7 +262,6 @@ fun SettingsAndSecurityScreen(
     onUpdateTheme: (ThemePreset, AccentPalette) -> Unit,
     onSwitchAlias: (LauncherAlias) -> Unit,
     onUpdateFeatureSettings: ((VaultFeatureSettingsEntity) -> VaultFeatureSettingsEntity) -> Unit,
-    onConfigureStrictMode: (enable: Boolean, passphrase: String?, wipeAfter: Int) -> Unit,
     onEndChallengeEscapeHatch: (ChallengeEntity) -> Unit,
     onExportArchive: (Uri, String) -> Unit,
     onImportArchive: (Uri, String) -> Unit,
@@ -270,8 +269,6 @@ fun SettingsAndSecurityScreen(
 ) {
     var exportPassword by remember { mutableStateOf("") }
     var importPassword by remember { mutableStateOf("") }
-    var strictPassphrase by remember { mutableStateOf("") }
-    var wipeThreshold by remember(config.wipeAfterFailures) { mutableIntStateOf(config.wipeAfterFailures) }
     val exportStrength = remember(exportPassword) { PasswordStrengthEvaluator.evaluate(exportPassword) }
     val suppressNextStopLock = LocalSuppressNextStopLock.current
 
@@ -307,10 +304,11 @@ fun SettingsAndSecurityScreen(
                     Text("Live Security Audit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     AuditRow("INTERNET permission absent", auditReport.hasNoInternetPermission)
                     AuditRow("Cloud auto-backup disabled", auditReport.allowBackupDisabled)
-                    AuditRow("FLAG_SECURE (Recents blocked)", auditReport.flagSecureActive)
+                    AuditRow("Screenshots & Recents previews allowed (no FLAG_SECURE)", auditReport.screenshotsAllowed)
+                    AuditRow("Overlay / tapjacking protection", auditReport.overlayProtection)
                     AuditRow("Keystore hardware-backed", auditReport.keystoreHardwareBacked)
                     AuditRow("StrongBox secure element", auditReport.keystoreStrongBoxBacked)
-                    AuditRow("Strict Mode (Argon2id + Keystore)", auditReport.strictModeEnabled)
+                    AuditRow("Biometric-only hardware key (no passphrase)", auditReport.biometricOnlyKey)
                     Text("SQLCipher Engine: ${auditReport.sqlCipherVersion}", style = MaterialTheme.typography.labelMedium)
                     Text(
                         "Manifest permissions: ${auditReport.requestedPermissions.joinToString { it.substringAfterLast('.') }.ifEmpty { "None" }}",
@@ -402,54 +400,6 @@ fun SettingsAndSecurityScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Challenge Escape Hatch (End Early Without Penalty)")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Strict Mode & N-Strike Wipe
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Strict Mode & Auto-Wipe", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (config.isStrictModeEnabled) "Strict Mode is ACTIVE (Keystore + Argon2id Passphrase)"
-                        else "Standard Mode (Keystore biometric/PIN only)",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    OutlinedTextField(
-                        value = strictPassphrase,
-                        onValueChange = { strictPassphrase = it },
-                        label = { Text(if (config.isStrictModeEnabled) "New Vault Passphrase (optional)" else "Set Strict Mode Passphrase (min 8 chars)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text("Wipe after failed attempts: ${if (wipeThreshold == 0) "Off" else "$wipeThreshold attempts"}")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0, 3, 5, 10).forEach { n ->
-                            FilterChip(
-                                selected = wipeThreshold == n,
-                                onClick = { wipeThreshold = n },
-                                label = { Text(if (n == 0) "Off" else "$n") }
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                onConfigureStrictMode(true, strictPassphrase.takeIf { it.length >= 8 }, wipeThreshold)
-                                strictPassphrase = ""
-                            },
-                            enabled = !isBusy && strictPassphrase.length >= 8
-                        ) { Text(if (config.isStrictModeEnabled) "Rotate Strict Key" else "Enable Strict Mode") }
-                        if (config.isStrictModeEnabled && !config.isDeviceCredentialOnlyFallback) {
-                            OutlinedButton(
-                                onClick = { onConfigureStrictMode(false, null, 0) },
-                                enabled = !isBusy
-                            ) { Text("Switch to Standard") }
                         }
                     }
                 }

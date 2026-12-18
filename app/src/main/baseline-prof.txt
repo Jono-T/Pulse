@@ -1,8 +1,35 @@
-HSPLcom/example/MainActivity;->onCreate(Landroid/os/Bundle;)V
-HSPLcom/example/PulseApp;->onCreate()V
+# Pulse Baseline Profile: lock -> unlock -> Overview -> session.
+# Startup (lock gate) rules can be regenerated with :baselineprofile (see its build.gradle.kts);
+# post-unlock rules are hand-maintained because biometric unlock can't be scripted on-device.
+# Keep class names in sync with the source tree.
+
+# Cold start + lock gate
+HSPLcom/example/PulseApp;->**(**)**
+HSPLcom/example/MainActivity;->**(**)**
+HSPLcom/example/MainActivityKt;->**(**)**
+HSPLcom/example/ui/theme/ThemeKt;->**(**)**
+HSPLcom/example/ui/theme/TypeKt;->**(**)**
+HSPLcom/example/ui/lock/VaultLockGateScreenKt;->**(**)**
+HSPLcom/example/ui/VaultViewModel;->**(**)**
+HSPLcom/example/security/VaultConfigStore;->**(**)**
 HSPLcom/example/security/KeystoreManager;->**(**)**
+HSPLcom/example/security/BiometricAuthHelper;->**(**)**
+
+# Unlock: key hierarchy + SQLCipher raw-key open
+HSPLcom/example/security/KeyHierarchySession;->**(**)**
 HSPLcom/example/security/KeyHierarchy;->**(**)**
-HSPLcom/example/ui/lock/VaultLockScreenKt;->**(**)**
-HSPLcom/example/ui/overview/OverviewScreenKt;->**(**)**
-HSPLcom/example/ui/edge/SessionScreenKt;->**(**)**
+HSPLcom/example/security/CryptoPrimitives;->**(**)**
+HSPLcom/example/data/PulseDatabaseManager;->**(**)**
+HSPLcom/example/data/PulseRepository;->**(**)**
+
+# Overview + Edge session
+HSPLcom/example/ui/overview/OverviewAndHistoryScreensKt;->**(**)**
+HSPLcom/example/ui/edge/EdgeSessionViewModel;->**(**)**
+HSPLcom/example/ui/edge/ActiveSessionAndReplayScreensKt;->**(**)**
 HSPLcom/example/engine/SessionEngine;->**(**)**
+
+Lcom/example/PulseApp;
+Lcom/example/MainActivity;
+Lcom/example/ui/lock/VaultLockGateScreenKt;
+Lcom/example/security/KeyHierarchy;
+Lcom/example/security/KeyHierarchySession;

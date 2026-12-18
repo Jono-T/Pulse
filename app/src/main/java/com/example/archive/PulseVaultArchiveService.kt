@@ -5,6 +5,7 @@ import android.net.Uri
 import com.example.data.*
 import com.example.engine.RoutineExportPayload
 import com.example.media.PhotoVaultManager
+import com.example.security.Argon2Kdf
 import com.example.security.CryptoPrimitives
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -279,10 +280,10 @@ class PulseVaultArchiveService(
         val baseNonce = CryptoPrimitives.randomBytes(12)
         val mCost = 65536
         val tCost = 3
-        val pCost = CryptoPrimitives.recommendedArgonParallelism()
+        val pCost = Argon2Kdf.recommendedParallelism()
         val pwBytes = CryptoPrimitives.charsToUtf8Bytes(passwordChars)
         val streamKey = try {
-            CryptoPrimitives.deriveArgon2id(pwBytes, salt, tCost, mCost, pCost, 32)
+            Argon2Kdf.deriveArgon2id(pwBytes, salt, tCost, mCost, pCost, 32)
         } finally {
             pwBytes.fill(0)
             CryptoPrimitives.zeroize(passwordChars)
@@ -358,7 +359,7 @@ class PulseVaultArchiveService(
                     throw IllegalArgumentException("Unsupported KDF parameters")
                 }
                 val headerBytes = buildVaultHeader(version, kdfId, mCost, tCost, pCost, salt, baseNonce)
-                streamKey = CryptoPrimitives.deriveArgon2id(pwBytes, salt, tCost, mCost, pCost, 32)
+                streamKey = Argon2Kdf.deriveArgon2id(pwBytes, salt, tCost, mCost, pCost, 32)
 
                 var manifest: PulseVaultManifest? = null
                 val photoBytesMap = mutableMapOf<String, ByteArray>()
@@ -549,7 +550,7 @@ class PulseVaultArchiveService(
             } else {
                 DEFAULT_ROUTINE_KEY_TAG.toByteArray(Charsets.UTF_8)
             }
-            val key = CryptoPrimitives.deriveArgon2id(secretBytes, salt, 2, 16384, 2, 32)
+            val key = Argon2Kdf.deriveArgon2id(secretBytes, salt, 2, 16384, 2, 32)
             secretBytes.fill(0)
             CryptoPrimitives.zeroize(passwordChars)
             try {
@@ -585,7 +586,7 @@ class PulseVaultArchiveService(
             } else {
                 DEFAULT_ROUTINE_KEY_TAG.toByteArray(Charsets.UTF_8)
             }
-            val key = CryptoPrimitives.deriveArgon2id(secretBytes, salt, 2, 16384, 2, 32)
+            val key = Argon2Kdf.deriveArgon2id(secretBytes, salt, 2, 16384, 2, 32)
             secretBytes.fill(0)
             CryptoPrimitives.zeroize(passwordChars)
 

@@ -1,21 +1,19 @@
 package com.example.security
 
-import com.lambdapioneer.argon2kt.Argon2Kt
-import com.lambdapioneer.argon2kt.Argon2Mode
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.Mac
-import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.log2
 
+/**
+ * Pure-JVM primitives (no Android or native dependencies) so the key hierarchy is unit-testable
+ * on the JVM. Argon2id lives separately in [Argon2Kdf] and is never used for vault unlock.
+ */
 object CryptoPrimitives {
     private val csprng = SecureRandom()
 
@@ -68,39 +66,6 @@ object CryptoPrimitives {
         }
     }
 
-    fun recommendedArgonParallelism(): Int =
-        Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-
-    suspend fun deriveArgon2id(
-        passwordBytes: ByteArray,
-        salt: ByteArray,
-        tCostIterations: Int = 3,
-        mCostInKibibytes: Int = 65536,
-        parallelism: Int = recommendedArgonParallelism(),
-        hashLengthBytes: Int = 32
-    ): ByteArray = withContext(Dispatchers.Default) {
-        val argon2Kt = Argon2Kt()
-        val result = argon2Kt.hash(
-            mode = Argon2Mode.ARGON2_ID,
-            password = passwordBytes,
-            salt = salt,
-            tCostInIterations = tCostIterations,
-            mCostInKibibyte = mCostInKibibytes,
-            parallelism = parallelism,
-            hashLengthInBytes = hashLengthBytes
-        )
-        result.rawHashAsByteArray().copyOf()
-    }
-
-    fun pbkdf2Sha512(passwordChars: CharArray, salt: ByteArray, iterations: Int = 210_000, keyLengthBits: Int = 256): ByteArray {
-        val spec = PBEKeySpec(passwordChars, salt, iterations, keyLengthBits)
-        return try {
-            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512").generateSecret(spec).encoded
-        } finally {
-            spec.clearPassword()
-        }
-    }
-
     fun aesGcmEncrypt(
         key: ByteArray,
         plaintext: ByteArray,
@@ -150,6 +115,7 @@ object CryptoPrimitives {
 
 object RecoveryCodeUtil {
     private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // 32-char unambiguous Base32
+    const val CODE_LENGTH = 32 // 160 bits
 
     fun generateRecoveryCode(): String {
         val bytes = CryptoPrimitives.randomBytes(20) // 160-bit recovery secret

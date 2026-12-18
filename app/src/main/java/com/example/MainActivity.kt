@@ -9,7 +9,6 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
-import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -27,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
@@ -83,16 +83,14 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Harden window against screenshots, Recents thumbnails, tapjacking overlays, autofill & accessibility scraping
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
-        )
+        // Side-channel hardening WITHOUT screenshot restrictions: no FLAG_SECURE, and Recents
+        // thumbnails stay enabled, so screenshots, recordings and app-switcher previews work.
+        // Overlays/tapjacking, autofill and accessibility scraping are still blocked.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(false)
+            setRecentsScreenshotEnabled(true)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            window.setHideOverlayWindows(true)
+            window.setHideOverlayWindows(true) // needs HIDE_OVERLAY_WINDOWS (normal permission)
         }
         window.decorView.apply {
             filterTouchesWhenObscured = true
@@ -104,7 +102,12 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        ContextCompat.registerReceiver(
+            this,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         enableEdgeToEdge()
 
         setContent {
@@ -122,35 +125,21 @@ class MainActivity : FragmentActivity() {
                 if (activeConfig == null) {
                     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {}
                 } else if (!isUnlocked) {
-                    val noDeviceLock = remember(activeConfig.isInitialized) {
-                        !vaultVm.keystoreManager.hasDeviceAuthAvailable()
-                    }
+                    val lockGateMode by vaultVm.lockGateMode.collectAsStateWithLifecycle()
+                    // Re-checked each time the gate is shown (enrollment can change while away).
+                    val biometricAvailability = remember(isUnlocked, lockError) { vaultVm.biometricAvailability() }
                     VaultLockGateScreen(
                         config = activeConfig,
+                        mode = lockGateMode,
+                        biometricAvailability = biometricAvailability,
                         isDerivingKey = isDerivingKey,
                         errorMessage = lockError,
                         keyInvalidated = keyInvalidated,
-                        noDeviceLockAvailable = noDeviceLock,
-                        onSetupVault = { strict, pass ->
-                            vaultVm.beginInitialSetup(
-                                activity = this@MainActivity,
-                                strictMode = strict,
-                                passphraseChars = pass.takeIf { it.isNotEmpty() }?.toCharArray()
-                            )
-                        },
-                        onUnlockVault = { pass ->
-                            vaultVm.beginUnlock(
-                                activity = this@MainActivity,
-                                passphraseChars = pass?.toCharArray()
-                            )
-                        },
-                        onRecoverVault = { code, pass ->
-                            vaultVm.recoverWithCode(
-                                activity = this@MainActivity,
-                                recoveryCode = code,
-                                passphraseChars = pass?.toCharArray()
-                            )
-                        }
+                        onSetupVault = { vaultVm.beginInitialSetup(this@MainActivity) },
+                        onUnlockVault = { vaultVm.beginUnlock(this@MainActivity) },
+                        onShowRecovery = { vaultVm.showRecoveryEntry(it) },
+                        onRecoverVault = { code -> vaultVm.recoverWithCode(this@MainActivity, code) },
+                        onResetVault = { vaultVm.resetVault() }
                     )
                 } else {
                     CompositionLocalProvider(LocalSuppressNextStopLock provides ::markExternalPickerLaunched) {
@@ -472,9 +461,6 @@ private fun PulseUnlockedApp(
                                 onUpdateTheme = { p, a -> vaultVm.updateTheme(p, a) },
                                 onSwitchAlias = { vaultVm.switchLauncherAlias(it) },
                                 onUpdateFeatureSettings = { vaultVm.updateFeatureSettings(it) },
-                                onConfigureStrictMode = { en, pw, wipe ->
-                                    vaultVm.configureStrictMode(activity, en, pw?.toCharArray(), wipe)
-                                },
                                 onEndChallengeEscapeHatch = { edgeVm.forceEndChallengeFromSettings(it) },
                                 onExportArchive = { uri, pw -> vaultVm.exportArchive(uri, pw.toCharArray()) },
                                 onImportArchive = { uri, pw -> vaultVm.importArchive(uri, pw.toCharArray()) },

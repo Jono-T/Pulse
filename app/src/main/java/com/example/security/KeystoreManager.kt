@@ -16,6 +16,14 @@ import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
+enum class BiometricAvailability {
+    Available,
+    NoneEnrolled,
+    NoHardware,
+    SecurityUpdateRequired,
+    TemporarilyUnavailable
+}
+
 sealed interface CipherInitResult {
     data class Ready(val cipher: Cipher) : CipherInitResult
     data object KeyInvalidated : CipherInitResult
@@ -42,15 +50,18 @@ class KeystoreManager(private val context: Context) {
     fun standbyAlias(currentAlias: String): String =
         if (currentAlias == KEY_ALIAS) KEY_ALIAS_ALT else KEY_ALIAS
 
-    fun hasDeviceAuthAvailable(): Boolean {
-        val bm = BiometricManager.from(context)
-        val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        } else {
-            BiometricManager.Authenticators.BIOMETRIC_STRONG
+    /** Pulse unlock is biometric-only: Class 3 (BIOMETRIC_STRONG), no device-credential fallback. */
+    fun biometricAvailability(): BiometricAvailability =
+        when (BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.Available
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NoneEnrolled
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+            BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED -> BiometricAvailability.NoHardware
+            BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> BiometricAvailability.SecurityUpdateRequired
+            else -> BiometricAvailability.TemporarilyUnavailable
         }
-        return bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
-    }
+
+    fun hasDeviceAuthAvailable(): Boolean = biometricAvailability() == BiometricAvailability.Available
 
     fun isStrongBoxSupported(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
@@ -85,10 +96,8 @@ class KeystoreManager(private val context: Context) {
             .setInvalidatedByBiometricEnrollment(true)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(
-                0,
-                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
-            )
+            // Timeout 0 = every use needs a fresh BiometricPrompt(CryptoObject). Biometric only.
+            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
         } else {
             @Suppress("DEPRECATION")
             builder.setUserAuthenticationValidityDurationSeconds(-1)
