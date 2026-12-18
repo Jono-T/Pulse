@@ -17,14 +17,20 @@ interface PulseEntryDao {
         SELECT e.id, e.timestampMillis, e.durationMinutes, e.intensityScore,
                e.moodRating, e.energyLevel, e.contextType,
                (LENGTH(e.notes) > 0) AS hasNotes,
-               (SELECT COUNT(*) FROM photo_attachments p WHERE p.entryId = e.id) AS photoCount,
-               (SELECT p.id FROM photo_attachments p WHERE p.entryId = e.id ORDER BY p.createdAt ASC LIMIT 1) AS firstThumbId,
-               (SELECT p.entryId FROM photo_attachments p WHERE p.entryId = e.id ORDER BY p.createdAt ASC LIMIT 1) AS firstThumbEntryId,
-               (SELECT p.encryptedThumbName FROM photo_attachments p WHERE p.entryId = e.id ORDER BY p.createdAt ASC LIMIT 1) AS firstThumbFile,
-               (SELECT p.wrappedDataKey FROM photo_attachments p WHERE p.entryId = e.id ORDER BY p.createdAt ASC LIMIT 1) AS firstThumbWrappedKey,
-               (SELECT s.controlScore FROM edge_sessions s WHERE s.entryId = e.id LIMIT 1) AS edgeControlScore,
-               (SELECT s.edgeCount FROM edge_sessions s WHERE s.entryId = e.id LIMIT 1) AS edgeCount
+               (SELECT COUNT(*) FROM photo_attachments pc WHERE pc.entryId = e.id) AS photoCount,
+               p.id AS firstThumbId,
+               p.entryId AS firstThumbEntryId,
+               p.encryptedThumbName AS firstThumbFile,
+               p.wrappedDataKey AS firstThumbWrappedKey,
+               s.controlScore AS edgeControlScore,
+               s.edgeCount AS edgeCount
         FROM pulse_entries e
+        LEFT JOIN photo_attachments p ON p.id = (
+            SELECT p2.id FROM photo_attachments p2 WHERE p2.entryId = e.id ORDER BY p2.createdAt ASC LIMIT 1
+        )
+        LEFT JOIN edge_sessions s ON s.id = (
+            SELECT s2.id FROM edge_sessions s2 WHERE s2.entryId = e.id LIMIT 1
+        )
         WHERE (:includeEdge = 1 OR e.contextType != 'EDGE_SESSION')
           AND (:contextFilter IS NULL OR e.contextType = :contextFilter)
           AND (:tagId IS NULL OR EXISTS (SELECT 1 FROM entry_tags et WHERE et.entryId = e.id AND et.tagId = :tagId))
@@ -49,6 +55,9 @@ interface PulseEntryDao {
 
     @Query("SELECT * FROM pulse_entries ORDER BY timestampMillis DESC")
     suspend fun getAllEntriesOnce(): List<PulseEntryEntity>
+
+    @Query("SELECT * FROM pulse_entries WHERE id = :id LIMIT 1")
+    suspend fun getEntryById(id: String): PulseEntryEntity?
 
     @Query("SELECT * FROM pulse_entries WHERE timestampMillis >= :sinceMillis ORDER BY timestampMillis DESC")
     fun observeRecentEntries(sinceMillis: Long): Flow<List<PulseEntryEntity>>
@@ -115,6 +124,15 @@ interface EdgeDao {
 
     @Query("DELETE FROM edge_sessions WHERE id = :id")
     suspend fun deleteSession(id: String)
+
+    @Query("SELECT * FROM edge_sessions WHERE entryId = :entryId")
+    suspend fun getSessionsForEntry(entryId: String): List<EdgeSessionEntity>
+
+    @Query("DELETE FROM edge_sessions WHERE entryId = :entryId")
+    suspend fun deleteSessionsForEntry(entryId: String)
+
+    @Query("SELECT COUNT(*) FROM edge_sessions WHERE isCheckpointedActive = 0 AND controlScore >= :minScore")
+    suspend fun countCompletedSessionsWithControlAtLeast(minScore: Int): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertEvents(events: List<EdgeEventEntity>)
