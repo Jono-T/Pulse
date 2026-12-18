@@ -5,6 +5,15 @@ plugins {
   alias(libs.plugins.google.devtools.ksp)
 }
 
+// The Compose compiler's mapping file only de-obfuscates Compose frames in crash stack traces
+// uploaded to a crash reporter. Pulse has no crash reporting and never sends anything off the
+// device, so the file has no use here. Its producer (produce/report<Variant>ComposeMapping)
+// re-reads every dependency class with a bundled ASM and fails the release build on toolchains
+// whose bytecode that ASM can't parse (as seen in AI Studio). Turn it off.
+composeCompiler {
+  includeComposeMappingFile.set(false)
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
