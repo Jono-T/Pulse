@@ -4,6 +4,7 @@ import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** Tempo curves for the pulse ring and haptics (the plan's "TempoCurve"). Pure and deterministic. */
 object TempoCalculator {
     /**
      * Returns current target BPM (0 means intentional tease/pause).
@@ -66,12 +67,19 @@ object ScoringEngine {
         val pauseTimes = events.filter { it.type == "PAUSE" }.map { it.elapsedMillis }
         val resumeTimes = events.filter { it.type == "RESUME" }.map { it.elapsedMillis }
 
+        // Time-to-edge is measured from the start of the current build segment (session start,
+        // a Build phase starting, or resuming from a pause), so rest/recovery time is excluded.
         val timeToEdgesSec = mutableListOf<Int>()
-        var lastBoundary = 0L
-        for (et in edgeTimes) {
-            val deltaSec = ((et - lastBoundary) / 1000L).toInt().coerceAtLeast(1)
-            timeToEdgesSec.add(deltaSec)
-            lastBoundary = et
+        var segmentStart = 0L
+        for (ev in events) {
+            when {
+                ev.type == "EDGE" -> {
+                    timeToEdgesSec.add(((ev.elapsedMillis - segmentStart) / 1000L).toInt().coerceAtLeast(1))
+                    segmentStart = ev.elapsedMillis
+                }
+                ev.type == "RESUME" || (ev.type == "PHASE_CHANGE" && ev.payload == SessionPhase.BUILD.name) ->
+                    segmentStart = ev.elapsedMillis
+            }
         }
         val avgTimeToEdge = if (timeToEdgesSec.isNotEmpty()) timeToEdgesSec.average().roundToInt() else 0
 

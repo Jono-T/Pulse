@@ -27,6 +27,7 @@ class SecureRandomSource : RandomSource {
     }
 }
 
+@Serializable
 enum class SessionPhase(val displayName: String) {
     IDLE("Ready"),
     BUILD("Build"),
@@ -40,6 +41,7 @@ enum class SessionPhase(val displayName: String) {
     COMPLETE("Complete")
 }
 
+@Serializable
 enum class TempoPattern(val label: String) {
     CONSTANT("Constant"),
     RAMP("Ramp"),
@@ -98,6 +100,7 @@ enum class FinishOutcome(val label: String) {
     NOT_USED("Not Used")
 }
 
+@Serializable
 enum class HapticStyle(val label: String) {
     SUBTLE("Subtle"),
     STANDARD("Standard"),
@@ -168,5 +171,13 @@ data class SessionCheckpoint(
     val finishOutcome: String?,
     val currentStepIndex: Int,
     val cardTitle: String?,
-    val cardInstruction: String?
+    val cardInstruction: String?,
+    // Added in Phase 3 (defaults keep older checkpoints readable):
+    val steps: List<FlattenedStep> = emptyList(),
+    val phaseDurationMillis: Long = 0L,
+    val phaseBeforePause: String? = null,
+    val awaitingArousalGate: Boolean = false,
+    val lockedFinishRoll: Int? = null,
+    val deckCards: List<DeckCard> = emptyList(),
+    val deckRemaining: List<DeckCard> = emptyList()
 )
