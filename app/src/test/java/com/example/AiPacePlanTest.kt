@@ -67,3 +67,17 @@ class AiPacePlanTest {
         assertTrue(p.contains("[0-60000 ms] calm"))
     }
 }
+
+class OwnPacingStepsTest {
+    @Test
+    fun ownPacingKeepsTimingWithGapsFilled() {
+        val pace = listOf(
+            com.example.engine.AiPaceSegment(10_000, 40_000, "build", 0.5f, "tease"),
+            com.example.engine.AiPaceSegment(40_000, 50_000, "rest", 0f, "stop")
+        )
+        val steps = AiPacePlan.toSteps(pace, emptyList(), AiPacePlan.fillerSteps(60_000), 60_000)
+        assertEquals(60_000L, steps.sumOf { it.step.durationMillis })
+        assertEquals(10_000L, steps.first().step.durationMillis) // gap before the first part
+        assertEquals("tease", steps[1].note)
+    }
+}

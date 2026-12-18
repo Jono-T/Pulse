@@ -64,8 +64,9 @@ fun EdgeModeHubScreen(
     onClearAudio: () -> Unit = {},
     onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit = { _, _ -> },
     onRedoAudio: () -> Unit = {},
-    onImportAnalysis: (android.net.Uri) -> Unit = {},
-    onExportAnalysis: (android.net.Uri) -> Unit = {}
+    onImportAnalysis: (android.net.Uri, android.net.Uri?, String?) -> Unit = { _, _, _ -> },
+    onExportAnalysis: (android.net.Uri) -> Unit = {},
+    onImportPacingText: (String, android.net.Uri?, String?) -> Unit = { _, _, _ -> }
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
@@ -103,7 +104,8 @@ fun EdgeModeHubScreen(
                 onStartAudioSync = onStartAudioSync,
                 onRedoAudio = onRedoAudio,
                 onImportAnalysis = onImportAnalysis,
-                onExportAnalysis = onExportAnalysis
+                onExportAnalysis = onExportAnalysis,
+                onImportPacingText = onImportPacingText
             )
             1 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
                 onStartGuided(preset, TempoPattern.CONSTANT, 5, odds, false, proto, null)
@@ -151,8 +153,9 @@ private fun EdgeTrainTab(
     onClearAudio: () -> Unit,
     onStartAudioSync: (odds: Int, hidden: Boolean) -> Unit,
     onRedoAudio: () -> Unit,
-    onImportAnalysis: (android.net.Uri) -> Unit,
-    onExportAnalysis: (android.net.Uri) -> Unit
+    onImportAnalysis: (android.net.Uri, android.net.Uri?, String?) -> Unit,
+    onExportAnalysis: (android.net.Uri) -> Unit,
+    onImportPacingText: (String, android.net.Uri?, String?) -> Unit
 ) {
     var useOdds by remember { mutableStateOf(false) }
     var oddsPercent by remember { mutableIntStateOf(30) }
@@ -243,7 +246,8 @@ private fun EdgeTrainTab(
                 onStart = { onStartAudioSync(effOdds, oddsHidden) },
                 onRedo = onRedoAudio,
                 onImport = onImportAnalysis,
-                onExport = onExportAnalysis
+                onExport = onExportAnalysis,
+                onImportText = onImportPacingText
             )
         }
 

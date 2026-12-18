@@ -24,6 +24,19 @@ class AudioTrackDecoder(private val context: Context) {
 
     class UnsupportedAudioException(message: String) : Exception(message)
 
+    /** The track's length from its metadata, without decoding it. */
+    fun probeDurationMillis(uri: Uri): Long? {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, uri)
+            r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.takeIf { it > 0 }
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
     suspend fun decode(
         uri: Uri,
         onProgress: (Float) -> Unit = {},

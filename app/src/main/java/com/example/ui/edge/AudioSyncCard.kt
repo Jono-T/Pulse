@@ -42,9 +42,14 @@ fun AudioSyncCard(
     onClear: () -> Unit,
     onStart: () -> Unit,
     onRedo: () -> Unit = {},
-    onImport: (Uri) -> Unit = {},
-    onExport: (Uri) -> Unit = {}
+    onImport: (file: Uri, track: Uri?, trackName: String?) -> Unit = { _, _, _ -> },
+    onExport: (Uri) -> Unit = {},
+    onImportText: (text: String, track: Uri?, trackName: String?) -> Unit = { _, _, _ -> }
 ) {
+    // Track picked for "Use my own pacing" (null = the current track), and whether the paste dialog is open.
+    var ownTrack by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    var pickingOwn by remember { mutableStateOf(false) }
+    var showPacingDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val suppressNextStopLock = LocalSuppressNextStopLock.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -54,11 +59,39 @@ fun AudioSyncCard(
                     if (c.moveToFirst()) c.getString(0) else null
                 }
             }.getOrNull() ?: "Audio track"
-            onPick(uri, name)
+            if (pickingOwn) {
+                ownTrack = uri to name
+                showPacingDialog = true
+            } else {
+                onPick(uri, name)
+            }
         }
+        pickingOwn = false
     }
     var showFormat by remember { mutableStateOf(false) }
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) onImport(uri) }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            onImport(uri, ownTrack?.first, ownTrack?.second)
+            showPacingDialog = false
+            ownTrack = null
+        }
+    }
+    if (showPacingDialog) {
+        PacingInputDialog(
+            trackName = ownTrack?.second ?: (state as? AudioSyncUiState.Ready)?.trackName,
+            onDismiss = { showPacingDialog = false; ownTrack = null },
+            onChooseFile = {
+                suppressNextStopLock()
+                importer.launch(arrayOf("application/json", "text/plain", "text/csv", "text/comma-separated-values", "application/x-subrip", "text/vtt", "application/octet-stream"))
+            },
+            onShowFormat = { showFormat = true },
+            onSubmit = { text ->
+                onImportText(text, ownTrack?.first, ownTrack?.second)
+                showPacingDialog = false
+                ownTrack = null
+            }
+        )
+    }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> if (uri != null) onExport(uri) }
     if (showFormat) AnalysisFormatDialog(onDismiss = { showFormat = false })
     val launchPicker = {
@@ -83,6 +116,19 @@ fun AudioSyncCard(
                     Button(onClick = launchPicker, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pick_audio_button")) {
                         Text("Choose audio file")
                     }
+                    OutlinedButton(
+                        onClick = {
+                            pickingOwn = true
+                            suppressNextStopLock()
+                            picker.launch(arrayOf("audio/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) { Text("Use my own pacing (no AI)") }
+                    Text(
+                        "Pick the audio, then paste your pacing or choose its file. It's saved with that audio, so next time just choose the audio file and it loads instantly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 is AudioSyncUiState.Working -> {
                     Text(state.stage, style = MaterialTheme.typography.bodyMedium)
@@ -115,7 +161,7 @@ fun AudioSyncCard(
                             "phone" -> "Transcribed on the phone"
                             "backup" -> "Transcribed by the backup AI"
                             "deepgram" -> "Transcribed by Deepgram"
-                            "imported" -> "From your imported file"
+                            "imported" -> "Your own pacing, no AI used"
                             else -> null
                         },
                         if (state.fromSaved) "saved result, nothing re-sent" else null
@@ -138,10 +184,7 @@ fun AudioSyncCard(
                         TextButton(onClick = onClear) { Text("Clear") }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = {
-                            suppressNextStopLock()
-                            importer.launch(arrayOf("application/json", "text/plain", "text/csv", "text/comma-separated-values", "application/x-subrip", "text/vtt", "application/octet-stream"))
-                        }) { Text("Import pacing") }
+                        TextButton(onClick = { ownTrack = null; showPacingDialog = true }) { Text("Import pacing") }
                         TextButton(onClick = {
                             suppressNextStopLock()
                             exporter.launch(state.trackName.substringBeforeLast('.') + "-analysis.json")
@@ -229,3 +272,49 @@ private const val FORMAT_EXAMPLE = """{
       "phase": "build", "bpm": 120 }
   ]
 }"""
+
+/** Paste pacing (Pulse JSON or CSV) or choose a file, for [trackName]. */
+@Composable
+private fun PacingInputDialog(
+    trackName: String?,
+    onDismiss: () -> Unit,
+    onChooseFile: () -> Unit,
+    onShowFormat: () -> Unit,
+    onSubmit: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Your pacing") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                trackName?.let { Text("For: $it", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                Text(
+                    "Paste the JSON from your AI (or a pacing CSV). Pulse uses it as it is: no analysis or AI.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Paste here") },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 260.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.let { text = it.toString() }
+                    }) { Text("Paste") }
+                    TextButton(onClick = onChooseFile) { Text("Choose file") }
+                    TextButton(onClick = onShowFormat) { Text("Format") }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSubmit(text) }, enabled = text.isNotBlank()) { Text("Use this pacing") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
