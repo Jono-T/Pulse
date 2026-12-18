@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -253,6 +254,7 @@ private fun PulseUnlockedApp(
     val awaitingPostSave by edgeVm.postSessionAwaitingSave.collectAsStateWithLifecycle()
     val replayEvents by edgeVm.replayEvents.collectAsStateWithLifecycle()
     val compareEvents by edgeVm.compareEvents.collectAsStateWithLifecycle()
+    val displayPrefs by edgeVm.displayPrefs.collectAsStateWithLifecycle()
 
     val searchQuery by vaultVm.searchQuery.collectAsStateWithLifecycle()
     val selectedTag by vaultVm.selectedTagFilter.collectAsStateWithLifecycle()
@@ -312,7 +314,9 @@ private fun PulseUnlockedApp(
             onSaveCompleted = { f, d, t, n -> edgeVm.saveCompletedSession(f, d, t, n) },
             onDiscardCompleted = { edgeVm.discardCompletedSession() },
             onSelectCompareSession = { edgeVm.loadCompareEvents(it) },
-            onCloseFinished = { edgeVm.closeSessionScreen() }
+            onCloseFinished = { edgeVm.closeSessionScreen() },
+            displayPrefs = displayPrefs,
+            onUpdateDisplayPrefs = { edgeVm.updateDisplayPrefs(it) }
         )
         return
     }
@@ -376,7 +380,15 @@ private fun PulseUnlockedApp(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                // On tablets, foldables and landscape the content column stays a readable width
+                // and is centred instead of stretching edge to edge.
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .wrapContentWidth(Alignment.CenterHorizontally)
+                        .widthIn(max = 840.dp)
+                ) {
                     when (currentTab) {
                         PulseTab.OVERVIEW -> OverviewScreen(
                             dailyRollups = dailyRollups,
@@ -450,7 +462,9 @@ private fun PulseUnlockedApp(
                             onImportRoutine = { uri, pw -> edgeVm.importRoutine(uri, pw) },
                             onCompleteKegel = { name, dur, reps -> edgeVm.logKegelRoutine(name, dur, reps) },
                             onStartChallenge = { t, d, days, sess, odds, pin -> edgeVm.startChallenge(t, d, days, sess, odds, pin) },
-                            onEndChallengeWithPin = { ch, pin, cb -> edgeVm.endChallengeEarly(ch, pin, cb) }
+                            onEndChallengeWithPin = { ch, pin, cb -> edgeVm.endChallengeEarly(ch, pin, cb) },
+                            displayPrefs = displayPrefs,
+                            onUpdateDisplayPrefs = { edgeVm.updateDisplayPrefs(it) }
                         )
                         PulseTab.INSIGHTS -> InsightsScreen(
                             dailyRollups = dailyRollups,

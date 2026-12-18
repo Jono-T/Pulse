@@ -333,6 +333,20 @@ class CueController(private val context: Context) {
         }
     }
 
+    /**
+     * Short buzz when self-reported arousal climbs into a higher zone: a double pulse for
+     * High and a stronger triple pulse for Edge. Falling zones stay silent.
+     */
+    fun triggerZoneCue(zone: com.example.engine.ArousalZone) {
+        when (zone) {
+            com.example.engine.ArousalZone.HIGH ->
+                vibrateWaveform(longArrayOf(0, 40, 70, 40), intArrayOf(0, 140, 0, 180))
+            com.example.engine.ArousalZone.EDGE ->
+                vibrateWaveform(longArrayOf(0, 60, 60, 60, 60, 90), intArrayOf(0, 170, 0, 210, 0, 255))
+            else -> Unit
+        }
+    }
+
     private fun vibrateWaveform(timings: LongArray, amplitudes: IntArray) {
         val vib = vibrator ?: return
         if (!vib.hasVibrator()) return

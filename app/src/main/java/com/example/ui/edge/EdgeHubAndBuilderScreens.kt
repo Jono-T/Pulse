@@ -1,5 +1,8 @@
 package com.example.ui.edge
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -54,7 +57,9 @@ fun EdgeModeHubScreen(
     onImportRoutine: (android.net.Uri, String?) -> Unit,
     onCompleteKegel: (String, Int, Int) -> Unit,
     onStartChallenge: (String, String, Int, Int, Int, String?) -> Unit,
-    onEndChallengeWithPin: (ChallengeEntity, String?, (Boolean, String) -> Unit) -> Unit
+    onEndChallengeWithPin: (ChallengeEntity, String?, (Boolean, String) -> Unit) -> Unit,
+    displayPrefs: SessionDisplayPrefs = SessionDisplayPrefs(),
+    onUpdateDisplayPrefs: (SessionDisplayPrefs) -> Unit = {}
 ) {
     var subTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
@@ -82,7 +87,9 @@ fun EdgeModeHubScreen(
                 onStartDeck = onStartDeck,
                 onToggleCard = onToggleCard,
                 onCreateCard = onCreateCard,
-                onResetPrograms = onResetPrograms
+                onResetPrograms = onResetPrograms,
+                displayPrefs = displayPrefs,
+                onUpdateDisplayPrefs = onUpdateDisplayPrefs
             )
             1 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
                 onStartGuided(preset, TempoPattern.CONSTANT, 5, odds, false, proto, null)
@@ -123,8 +130,11 @@ private fun EdgeTrainTab(
     onStartDeck: (Int, Boolean) -> Unit,
     onToggleCard: (ChallengeCardEntity) -> Unit,
     onCreateCard: (String, String) -> Unit,
-    onResetPrograms: () -> Unit
+    onResetPrograms: () -> Unit,
+    displayPrefs: SessionDisplayPrefs,
+    onUpdateDisplayPrefs: (SessionDisplayPrefs) -> Unit
 ) {
+    var showLookAndFeel by rememberSaveable { mutableStateOf(false) }
     var useOdds by remember { mutableStateOf(false) }
     var oddsPercent by remember { mutableIntStateOf(30) }
     var oddsHidden by remember { mutableStateOf(false) }
@@ -201,6 +211,32 @@ private fun EdgeTrainTab(
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Start Free Session")
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Session look & feel", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${displayPrefs.visualStyle.label} • Tempo: ${displayPrefs.arousalTempo.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { showLookAndFeel = !showLookAndFeel }) {
+                            Text(if (showLookAndFeel) "Done" else "Customise")
+                        }
+                    }
+                    if (showLookAndFeel) {
+                        SessionDisplaySettings(prefs = displayPrefs, onUpdate = onUpdateDisplayPrefs)
+                    }
+                }
             }
         }
 

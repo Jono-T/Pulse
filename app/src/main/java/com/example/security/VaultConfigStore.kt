@@ -10,6 +10,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemePreset
+import com.example.engine.ArousalTempoResponse
+import com.example.ui.edge.SessionDisplayPrefs
+import com.example.ui.edge.SessionVisualSize
+import com.example.ui.edge.SessionVisualStyle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -62,6 +67,14 @@ class VaultConfigStore(private val context: Context) {
         val THEME_PRESET = stringPreferencesKey("ui_theme")
         val ACCENT_PALETTE = stringPreferencesKey("ui_accent")
         val ACTIVE_ALIAS = stringPreferencesKey("ui_alias")
+        val SESSION_VISUAL = stringPreferencesKey("ui_sess_visual")
+        val SESSION_SIZE = stringPreferencesKey("ui_sess_size")
+        val SESSION_AROUSAL_COLORS = booleanPreferencesKey("ui_sess_colors")
+        val SESSION_AROUSAL_TEMPO = stringPreferencesKey("ui_sess_tempo")
+        val SESSION_ZONE_HAPTICS = booleanPreferencesKey("ui_sess_zone_haptics")
+        val SESSION_ZONE_PROMPTS = booleanPreferencesKey("ui_sess_zone_prompts")
+        val SESSION_SPARKLINE = booleanPreferencesKey("ui_sess_sparkline")
+        val SESSION_COMPACT = booleanPreferencesKey("ui_sess_compact")
 
         // Written only by pre-v2 builds; read for detection and removed on reset.
         val LEGACY_STRICT_MODE = booleanPreferencesKey("v_strict")
@@ -98,6 +111,34 @@ class VaultConfigStore(private val context: Context) {
     }
 
     suspend fun snapshot(): VaultConfigSnapshot = configFlow.first()
+
+    /** Separate from [configFlow] so a display tweak doesn't look like a vault config change. */
+    val sessionDisplayFlow: Flow<SessionDisplayPrefs> = context.vaultDataStore.data.map { p ->
+        val d = SessionDisplayPrefs()
+        SessionDisplayPrefs(
+            visualStyle = p[Keys.SESSION_VISUAL]?.let { runCatching { SessionVisualStyle.valueOf(it) }.getOrNull() } ?: d.visualStyle,
+            visualSize = p[Keys.SESSION_SIZE]?.let { runCatching { SessionVisualSize.valueOf(it) }.getOrNull() } ?: d.visualSize,
+            arousalColors = p[Keys.SESSION_AROUSAL_COLORS] ?: d.arousalColors,
+            arousalTempo = p[Keys.SESSION_AROUSAL_TEMPO]?.let { runCatching { ArousalTempoResponse.valueOf(it) }.getOrNull() } ?: d.arousalTempo,
+            zoneHaptics = p[Keys.SESSION_ZONE_HAPTICS] ?: d.zoneHaptics,
+            zonePrompts = p[Keys.SESSION_ZONE_PROMPTS] ?: d.zonePrompts,
+            showSparkline = p[Keys.SESSION_SPARKLINE] ?: d.showSparkline,
+            compactControls = p[Keys.SESSION_COMPACT] ?: d.compactControls
+        )
+    }.distinctUntilChanged()
+
+    suspend fun updateSessionDisplay(prefs: SessionDisplayPrefs) {
+        context.vaultDataStore.edit { p ->
+            p[Keys.SESSION_VISUAL] = prefs.visualStyle.name
+            p[Keys.SESSION_SIZE] = prefs.visualSize.name
+            p[Keys.SESSION_AROUSAL_COLORS] = prefs.arousalColors
+            p[Keys.SESSION_AROUSAL_TEMPO] = prefs.arousalTempo.name
+            p[Keys.SESSION_ZONE_HAPTICS] = prefs.zoneHaptics
+            p[Keys.SESSION_ZONE_PROMPTS] = prefs.zonePrompts
+            p[Keys.SESSION_SPARKLINE] = prefs.showSparkline
+            p[Keys.SESSION_COMPACT] = prefs.compactControls
+        }
+    }
 
     suspend fun saveInitialVault(
         wrappedSecret: ByteArray,

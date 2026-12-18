@@ -1,6 +1,23 @@
 package com.example.ui.edge
 
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.min
+import com.example.engine.ArousalTempo
+import com.example.engine.ArousalTempoResponse
+import com.example.engine.ArousalZone
+import kotlin.math.PI
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -81,7 +98,9 @@ fun ActiveSessionScreen(
     onSaveCompleted: (focus: Int, distraction: Int, technique: String, notes: String) -> Unit,
     onDiscardCompleted: () -> Unit,
     onSelectCompareSession: (String?) -> Unit,
-    onCloseFinished: () -> Unit
+    onCloseFinished: () -> Unit,
+    displayPrefs: SessionDisplayPrefs = SessionDisplayPrefs(),
+    onUpdateDisplayPrefs: (SessionDisplayPrefs) -> Unit = {}
 ) {
     val view = LocalView.current
     val activity = LocalActivity.current
@@ -125,6 +144,11 @@ fun ActiveSessionScreen(
         return
     }
 
+    val prefs = displayPrefs
+    val zone = ArousalTempo.zone(state.currentArousal)
+    val intensity = ArousalTempo.intensity(state.currentArousal)
+    var showOptions by remember { mutableStateOf(false) }
+
     val bgColor = when {
         isBlackout -> Color(0xFF000000)
         isLowLight -> Color(0xFF05070A)
@@ -135,24 +159,35 @@ fun ActiveSessionScreen(
         isLowLight -> Color(0xFFA3B1C2)
         else -> MaterialTheme.colorScheme.onBackground
     }
-    val accentColor = if (isBlackout) Color(0xFF1F3A37) else MaterialTheme.colorScheme.primary
+    val baseAccent = if (isBlackout) Color(0xFF1F3A37) else MaterialTheme.colorScheme.primary
+    val targetAccent = if (prefs.arousalColors && !isBlackout) arousalColor(state.currentArousal, baseAccent) else baseAccent
+    // Colour eases between zones instead of jumping when the slider moves.
+    val accentColor by animateColorAsState(targetAccent, tween(600), label = "arousal_accent")
+    val glowAlpha by animateFloatAsState(
+        if (prefs.arousalColors && !isBlackout) 0.04f + 0.22f * intensity else 0f,
+        tween(600),
+        label = "arousal_glow"
+    )
 
-    // Halt all Compose animations in Blackout mode for OLED battery discipline
-    val pulseScale = if (isBlackout || state.phase == SessionPhase.PAUSED) {
-        remember { mutableFloatStateOf(0.85f) }
+    // Halt all Compose animations in Blackout mode for OLED battery discipline. Speed follows
+    // the live tempo (which itself reacts to arousal) and the swing grows with arousal.
+    val animate = !isBlackout && state.phase != SessionPhase.PAUSED
+    val bpmBucket = com.example.engine.SessionTicker.bpmBucket(state.currentBpm)
+    val beatMs = (60_000 / bpmBucket).coerceIn(330, 1500)
+    val swing = 0.10f + 0.22f * intensity
+    val pulseScale: State<Float> = if (!animate) {
+        remember { mutableFloatStateOf(0.86f) }
     } else {
         val transition = rememberInfiniteTransition(label = "pulse_ring")
-        val bpmBucket = com.example.engine.SessionTicker.bpmBucket(state.currentBpm)
-        val durationMs = (60_000 / bpmBucket).coerceIn(400, 1500)
-        val spec = remember(durationMs) {
-            infiniteRepeatable<Float>(tween(durationMs), RepeatMode.Reverse)
-        }
-        transition.animateFloat(
-            initialValue = 0.72f,
-            targetValue = 1.0f,
-            animationSpec = spec,
-            label = "ring_anim"
-        )
+        val spec = remember(beatMs) { infiniteRepeatable<Float>(tween(beatMs), RepeatMode.Reverse) }
+        transition.animateFloat(0f, 1f, spec, label = "ring_anim")
+    }
+    val wavePhase: State<Float> = if (!animate || prefs.visualStyle != SessionVisualStyle.WAVE) {
+        remember { mutableFloatStateOf(0f) }
+    } else {
+        val transition = rememberInfiniteTransition(label = "wave")
+        val spec = remember(beatMs) { infiniteRepeatable<Float>(tween(beatMs * 2, easing = LinearEasing), RepeatMode.Restart) }
+        transition.animateFloat(0f, 1f, spec, label = "wave_anim")
     }
 
     Surface(
@@ -160,240 +195,672 @@ fun ActiveSessionScreen(
         color = bgColor,
         contentColor = fgColor
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    if (glowAlpha > 0f) {
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = listOf(accentColor.copy(alpha = glowAlpha), Color.Transparent),
+                                center = Offset(size.width / 2f, size.height * 0.42f),
+                                radius = size.maxDimension * 0.7f
+                            )
+                        )
+                    }
+                }
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            // Top bar: Mode, OLED Blackout, Audio/Headphone indicator, Always-visible Stop button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "${state.mode.label} • ${state.phase.displayName}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = accentColor
-                    )
-                    Text(
-                        if (headphonesConnected) "Headphones active"
-                        else if (speakerOverride) "Speaker override (this session only)"
-                        else "Haptics only (no headphones)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = fgColor.copy(alpha = 0.7f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onToggleBlackout, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(if (isBlackout) "Wake" else "Blackout")
-                    }
-                    Button(
-                        onClick = onStop,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("stop_session_button")
-                    ) {
-                        Text("Stop")
-                    }
-                }
-            }
+            // Landscape phones, foldables and tablets put the visual and the controls side by side.
+            val wide = maxWidth > maxHeight && maxWidth >= 560.dp
+            val shortScreen = maxHeight < 640.dp
 
-            if (state.breakNudgeMessage != null && !isBlackout) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(state.breakNudgeMessage, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        IconButton(onClick = onDismissBreakNudge) {
-                            Icon(Icons.Default.Close, contentDescription = "Dismiss break prompt")
+            val topBar: @Composable () -> Unit = {
+                SessionTopBar(
+                    state = state,
+                    accentColor = accentColor,
+                    fgColor = fgColor,
+                    isBlackout = isBlackout,
+                    headphonesConnected = headphonesConnected,
+                    speakerOverride = speakerOverride,
+                    onToggleBlackout = onToggleBlackout,
+                    onOpenOptions = { showOptions = true },
+                    onStop = onStop
+                )
+            }
+            val notices: @Composable () -> Unit = {
+                if (state.breakNudgeMessage != null && !isBlackout) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(state.breakNudgeMessage, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            IconButton(onClick = onDismissBreakNudge) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss break prompt")
+                            }
+                        }
+                    }
+                }
+                if (state.currentCardTitle != null && !isBlackout) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text(state.currentCardTitle, style = MaterialTheme.typography.titleMedium, color = accentColor)
+                            Text(state.currentCardInstruction ?: "", style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
             }
-
-            if (state.currentCardTitle != null && !isBlackout) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(state.currentCardTitle, style = MaterialTheme.typography.titleMedium, color = accentColor)
-                        Text(state.currentCardInstruction ?: "", style = MaterialTheme.typography.bodyMedium)
-                    }
+            val visualZone: @Composable (Modifier) -> Unit = { mod ->
+                SessionVisualZone(
+                    modifier = mod,
+                    state = state,
+                    prefs = prefs,
+                    elapsedSec = elapsedSec,
+                    phaseRemSec = phaseRemSec,
+                    isBlackout = isBlackout,
+                    fgColor = fgColor,
+                    accentColor = accentColor,
+                    intensity = intensity,
+                    pulse = pulseScale,
+                    swing = swing,
+                    wavePhase = wavePhase,
+                    onTapEdge = onTapEdge,
+                    onPause = onPause,
+                    onResume = onResume
+                )
+            }
+            val controls: @Composable () -> Unit = {
+                if (!isBlackout) {
+                    SessionControls(
+                        state = state,
+                        prefs = prefs,
+                        zone = zone,
+                        accentColor = accentColor,
+                        shortScreen = shortScreen,
+                        isLowLight = isLowLight,
+                        headphonesConnected = headphonesConnected,
+                        speakerOverride = speakerOverride,
+                        audioCuesEnabled = audioCuesEnabled,
+                        ambientSound = ambientSound,
+                        onTapEdge = onTapEdge,
+                        onTapCloseCall = onTapCloseCall,
+                        onPause = onPause,
+                        onResume = onResume,
+                        onArousalChange = onArousalChange,
+                        onLostControl = onLostControl,
+                        onOpenOptions = { showOptions = true },
+                        onToggleLowLight = onToggleLowLight,
+                        onSetAmbient = onSetAmbient,
+                        onToggleAudioCues = onToggleAudioCues,
+                        onToggleSpeakerOverride = onToggleSpeakerOverride
+                    )
                 }
             }
 
-            // Full-screen one-handed gesture zone with isolated timer + drawWithCache Canvas
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .pointerInput(state.phase) {
-                        detectTapGestures(
-                            onTap = { onTapEdge() },
-                            onLongPress = { onPause() },
-                            onDoubleTap = { onResume() }
-                        )
+            if (wide) {
+                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1.1f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        topBar()
+                        notices()
+                        visualZone(Modifier.weight(1f).fillMaxWidth())
                     }
-                    .testTag("session_gesture_zone"),
-                contentAlignment = Alignment.Center
-            ) {
-                // Draw-phase Canvas (drawWithCache + Path reuse, zero per-frame allocations)
-                Box(
-                    modifier = Modifier
-                        .size(240.dp)
-                        .drawWithCache {
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val maxRadius = size.minDimension / 2f - 10f
-                            onDrawBehind {
-                                val r = maxRadius * pulseScale.value
+                    if (!isBlackout) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
+                        ) {
+                            controls()
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(if (shortScreen) 6.dp else 10.dp)
+                ) {
+                    topBar()
+                    notices()
+                    visualZone(Modifier.weight(1f).fillMaxWidth())
+                    // Controls scroll on their own if a very short screen can't fit them, so the
+                    // visual keeps at least its minimum size.
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = maxHeight * 0.62f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(if (shortScreen) 6.dp else 10.dp)
+                    ) {
+                        controls()
+                    }
+                }
+            }
+        }
+    }
+
+    if (showOptions) {
+        SessionOptionsSheet(
+            prefs = prefs,
+            isLowLight = isLowLight,
+            headphonesConnected = headphonesConnected,
+            speakerOverride = speakerOverride,
+            audioCuesEnabled = audioCuesEnabled,
+            ambientSound = ambientSound,
+            onUpdatePrefs = onUpdateDisplayPrefs,
+            onToggleLowLight = onToggleLowLight,
+            onSetAmbient = onSetAmbient,
+            onToggleAudioCues = onToggleAudioCues,
+            onToggleSpeakerOverride = onToggleSpeakerOverride,
+            onDismiss = { showOptions = false }
+        )
+    }
+}
+
+/** Calm uses the theme accent, then blends through amber and orange to red at the edge. */
+private fun arousalColor(arousal: Int, base: Color): Color {
+    val amber = Color(0xFFF2B84B)
+    val orange = Color(0xFFFF7A45)
+    val red = Color(0xFFFF3D5A)
+    val a = arousal.coerceIn(0, 10).toFloat()
+    return when {
+        a <= 3f -> base
+        a <= 6f -> lerp(base, amber, (a - 3f) / 3f)
+        a <= 8f -> lerp(amber, orange, (a - 6f) / 2f)
+        else -> lerp(orange, red, (a - 8f) / 2f)
+    }
+}
+
+@Composable
+private fun SessionTopBar(
+    state: SessionLiveState,
+    accentColor: Color,
+    fgColor: Color,
+    isBlackout: Boolean,
+    headphonesConnected: Boolean,
+    speakerOverride: Boolean,
+    onToggleBlackout: () -> Unit,
+    onOpenOptions: () -> Unit,
+    onStop: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "${state.mode.label} • ${state.phase.displayName}",
+                style = MaterialTheme.typography.titleMedium,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                if (headphonesConnected) "Headphones active"
+                else if (speakerOverride) "Speaker override (this session only)"
+                else "Haptics only (no headphones)",
+                style = MaterialTheme.typography.labelSmall,
+                color = fgColor.copy(alpha = 0.7f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        TextButton(onClick = onToggleBlackout, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(if (isBlackout) "Wake" else "Blackout", maxLines = 1)
+        }
+        if (!isBlackout) {
+            IconButton(onClick = onOpenOptions, modifier = Modifier.testTag("session_options_button")) {
+                Icon(Icons.Default.Settings, contentDescription = "Session options")
+            }
+        }
+        Button(
+            onClick = onStop,
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("stop_session_button")
+        ) {
+            Text("Stop", maxLines = 1)
+        }
+    }
+}
+
+/** One-handed gesture zone with the live visual and timer, sized to whatever space is left. */
+@Composable
+private fun SessionVisualZone(
+    modifier: Modifier,
+    state: SessionLiveState,
+    prefs: SessionDisplayPrefs,
+    elapsedSec: Long,
+    phaseRemSec: Long,
+    isBlackout: Boolean,
+    fgColor: Color,
+    accentColor: Color,
+    intensity: Float,
+    pulse: State<Float>,
+    swing: Float,
+    wavePhase: State<Float>,
+    onTapEdge: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit
+) {
+    BoxWithConstraints(
+        modifier = modifier
+            .heightIn(min = 120.dp)
+            .pointerInput(state.phase) {
+                detectTapGestures(
+                    onTap = { onTapEdge() },
+                    onLongPress = { onPause() },
+                    onDoubleTap = { onResume() }
+                )
+            }
+            .testTag("session_gesture_zone"),
+        contentAlignment = Alignment.Center
+    ) {
+        val side = (min(maxWidth, maxHeight) * prefs.visualSize.fraction).coerceIn(110.dp, 520.dp)
+        val wave = prefs.visualStyle == SessionVisualStyle.WAVE
+        // Reused for the wave so drawing allocates nothing per frame.
+        val wavePath = remember { Path() }
+        Box(
+            modifier = Modifier
+                .then(if (wave) Modifier.fillMaxWidth().height(side) else Modifier.size(side))
+                .drawWithCache {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val maxRadius = size.minDimension / 2f - 6.dp.toPx()
+                    val strokePx = (3.dp + 3.dp * intensity).toPx()
+                    onDrawBehind {
+                        val p = pulse.value
+                        val scale = 1f - swing + swing * p
+                        when (prefs.visualStyle) {
+                            SessionVisualStyle.RING -> {
+                                val r = maxRadius * scale
+                                drawCircle(accentColor.copy(alpha = if (isBlackout) 0.25f else 0.10f + 0.12f * intensity), r, center)
                                 drawCircle(
-                                    color = accentColor.copy(alpha = if (isBlackout) 0.25f else 0.14f),
-                                    radius = r,
-                                    center = center
+                                    accentColor.copy(alpha = if (isBlackout) 0.45f else 0.8f),
+                                    r, center, style = Stroke(width = strokePx)
                                 )
+                                if (!isBlackout && intensity > 0.35f) {
+                                    // Echo ring that ripples outward harder as arousal climbs.
+                                    drawCircle(
+                                        accentColor.copy(alpha = (1f - p) * 0.5f * intensity),
+                                        (r + maxRadius * 0.12f * p).coerceAtMost(size.minDimension / 2f),
+                                        center,
+                                        style = Stroke(width = strokePx / 2f)
+                                    )
+                                }
+                            }
+                            SessionVisualStyle.ORB -> {
+                                val r = maxRadius * scale
                                 drawCircle(
-                                    color = accentColor.copy(alpha = if (isBlackout) 0.45f else 0.75f),
-                                    radius = r,
-                                    center = center,
-                                    style = Stroke(width = 4.dp.toPx())
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            accentColor.copy(alpha = if (isBlackout) 0.35f else 0.45f + 0.4f * intensity),
+                                            accentColor.copy(alpha = 0.12f),
+                                            Color.Transparent
+                                        ),
+                                        center = center,
+                                        radius = r.coerceAtLeast(1f)
+                                    ),
+                                    r,
+                                    center
                                 )
                             }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IsolatedTimerDisplay(elapsedSec = elapsedSec, phaseRemSec = phaseRemSec, fgColor = fgColor)
-                        if (state.phase == SessionPhase.BREATHE && !isBlackout) {
-                            val cycle = (elapsedSec % 10L)
-                            val breathCue = if (cycle < 4L) "Inhale (4s)" else "Exhale (6s)"
-                            Text(breathCue, style = MaterialTheme.typography.titleMedium, color = accentColor)
-                        } else if (state.phase == SessionPhase.SQUEEZE) {
-                            Text("Apply gentle steady pressure", style = MaterialTheme.typography.labelLarge, color = accentColor)
-                        } else if (state.isAwaitingArousalGate) {
-                            Text(
-                                "Drop arousal <= 3 to resume",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        } else if (!isBlackout) {
-                            Text(
-                                "Tap = Edge • Hold = Pause • 2x Tap = Resume",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fgColor.copy(alpha = 0.65f),
-                                textAlign = TextAlign.Center
-                            )
+                            SessionVisualStyle.WAVE -> {
+                                val cycles = 1.5f + 2.5f * intensity
+                                val amp = size.height / 2f * (0.18f + 0.62f * intensity) * scale
+                                val shift = wavePhase.value * 2f * PI.toFloat()
+                                wavePath.reset()
+                                val steps = 64
+                                for (i in 0..steps) {
+                                    val x = size.width * i / steps
+                                    val y = center.y + amp * sin(shift + cycles * 2f * PI.toFloat() * i / steps)
+                                    if (i == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
+                                }
+                                drawPath(
+                                    wavePath,
+                                    accentColor.copy(alpha = if (isBlackout) 0.45f else 0.85f),
+                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                )
+                            }
                         }
                     }
-                }
-            }
-
-            if (!isBlackout) {
-                // Live Arousal Sparkline via drawWithCache + reused Path
-                if (state.arousalTrace.size >= 2) {
-                    ArousalSparkline(
-                        trace = state.arousalTrace,
-                        lineColor = accentColor,
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            ) {
+                IsolatedTimerDisplay(elapsedSec = elapsedSec, phaseRemSec = phaseRemSec, fgColor = fgColor, visualSide = side)
+                val hintStyle = if (side < 200.dp) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge
+                if (state.phase == SessionPhase.BREATHE && !isBlackout) {
+                    val cycle = (elapsedSec % 10L)
+                    val breathCue = if (cycle < 4L) "Inhale (4s)" else "Exhale (6s)"
+                    Text(breathCue, style = MaterialTheme.typography.titleMedium, color = accentColor)
+                } else if (state.phase == SessionPhase.SQUEEZE) {
+                    Text("Apply gentle steady pressure", style = hintStyle, color = accentColor, textAlign = TextAlign.Center)
+                } else if (state.isAwaitingArousalGate) {
+                    Text(
+                        "Drop arousal <= 3 to resume",
+                        style = hintStyle,
+                        color = MaterialTheme.colorScheme.secondary,
+                        textAlign = TextAlign.Center
                     )
-                }
-
-                // Counts & Arousal Slider
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Edges: ${state.edgeCount}", style = MaterialTheme.typography.titleMedium)
-                    Text("Close Calls: ${state.closeCallCount}", style = MaterialTheme.typography.titleMedium)
-                    if (state.finishOddsPercent >= 0) {
-                        Text(
-                            if (state.oddsHidden) "Odds: Hidden" else "Odds: ${state.finishOddsPercent}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Arousal Level", style = MaterialTheme.typography.bodyMedium)
-                        Text("${state.currentArousal} / 10", style = MaterialTheme.typography.labelLarge, color = accentColor)
-                    }
-                    Slider(
-                        value = state.currentArousal.toFloat(),
-                        onValueChange = { onArousalChange(it.roundToInt()) },
-                        valueRange = 0f..10f,
-                        steps = 9
+                } else if (!isBlackout && side >= 160.dp) {
+                    Text(
+                        "Tap = Edge • Hold = Pause • 2x Tap = Resume",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fgColor.copy(alpha = 0.65f),
+                        textAlign = TextAlign.Center
                     )
-                }
-
-                // Primary action buttons
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = onTapEdge,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edge_button")
-                    ) { Text("Edge") }
-                    OutlinedButton(
-                        onClick = onTapCloseCall,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("close_call_button")
-                    ) { Text("Close Call") }
-                    OutlinedButton(
-                        onClick = { if (state.phase == SessionPhase.PAUSED) onResume() else onPause() },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) { Text(if (state.phase == SessionPhase.PAUSED) "Resume" else "Pause") }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Lost Control")
-                    }
-                    FilterChip(
-                        selected = isLowLight,
-                        onClick = onToggleLowLight,
-                        label = { Text("Low-Light") }
-                    )
-                    FilterChip(
-                        selected = audioCuesEnabled,
-                        onClick = { onToggleAudioCues(!audioCuesEnabled) },
-                        label = { Text("Voice Cues") }
-                    )
-                    if (!headphonesConnected) {
-                        FilterChip(
-                            selected = speakerOverride,
-                            onClick = { onToggleSpeakerOverride(!speakerOverride) },
-                            label = { Text("Speaker Override") }
-                        )
-                    }
-                    AmbientSoundType.entries.forEach { amb ->
-                        FilterChip(
-                            selected = ambientSound == amb,
-                            onClick = { onSetAmbient(amb) },
-                            label = { Text(amb.label) }
-                        )
-                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IsolatedTimerDisplay(elapsedSec: Long, phaseRemSec: Long, fgColor: Color) {
+private fun SessionControls(
+    state: SessionLiveState,
+    prefs: SessionDisplayPrefs,
+    zone: ArousalZone,
+    accentColor: Color,
+    shortScreen: Boolean,
+    isLowLight: Boolean,
+    headphonesConnected: Boolean,
+    speakerOverride: Boolean,
+    audioCuesEnabled: Boolean,
+    ambientSound: AmbientSoundType,
+    onTapEdge: () -> Unit,
+    onTapCloseCall: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onArousalChange: (Int) -> Unit,
+    onLostControl: () -> Unit,
+    onOpenOptions: () -> Unit,
+    onToggleLowLight: () -> Unit,
+    onSetAmbient: (AmbientSoundType) -> Unit,
+    onToggleAudioCues: (Boolean) -> Unit,
+    onToggleSpeakerOverride: (Boolean) -> Unit
+) {
+    if (prefs.showSparkline && state.arousalTrace.size >= 2) {
+        ArousalSparkline(
+            trace = state.arousalTrace,
+            lineColor = accentColor,
+            modifier = Modifier.fillMaxWidth().height(if (shortScreen) 34.dp else 52.dp)
+        )
+    }
+
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text("Edges: ${state.edgeCount}", style = MaterialTheme.typography.titleMedium)
+        Text("Close Calls: ${state.closeCallCount}", style = MaterialTheme.typography.titleMedium)
+        if (state.finishOddsPercent >= 0) {
+            Text(
+                if (state.oddsHidden) "Odds: Hidden" else "Odds: ${state.finishOddsPercent}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+        }
+    }
+
+    Column {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Arousal", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                color = accentColor.copy(alpha = 0.18f),
+                contentColor = accentColor,
+                shape = MaterialTheme.shapes.small
+            ) {
+                Text(
+                    zone.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (prefs.arousalTempo != ArousalTempoResponse.OFF && state.phase == SessionPhase.BUILD) {
+                Text(
+                    "${state.currentBpm} bpm  ",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text("${state.currentArousal} / 10", style = MaterialTheme.typography.labelLarge, color = accentColor)
+        }
+        Slider(
+            value = state.currentArousal.toFloat(),
+            onValueChange = { onArousalChange(it.roundToInt()) },
+            valueRange = 0f..10f,
+            steps = 9,
+            colors = SliderDefaults.colors(
+                thumbColor = accentColor,
+                activeTrackColor = accentColor,
+                activeTickColor = accentColor.copy(alpha = 0.6f)
+            ),
+            modifier = Modifier.testTag("arousal_slider")
+        )
+        if (prefs.zonePrompts && !state.isAwaitingArousalGate) {
+            Text(
+                zone.prompt,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (zone == ArousalZone.HIGH || zone == ArousalZone.EDGE) accentColor
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val pad = PaddingValues(horizontal = 8.dp)
+        Button(
+            onClick = onTapEdge,
+            contentPadding = pad,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accentColor,
+                contentColor = if (accentColor.luminance() > 0.5f) Color.Black else Color.White
+            ),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edge_button")
+        ) { Text("Edge", maxLines = 1) }
+        OutlinedButton(
+            onClick = onTapCloseCall,
+            contentPadding = pad,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("close_call_button")
+        ) { Text("Close Call", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        OutlinedButton(
+            onClick = { if (state.phase == SessionPhase.PAUSED) onResume() else onPause() },
+            contentPadding = pad,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+        ) { Text(if (state.phase == SessionPhase.PAUSED) "Resume" else "Pause", maxLines = 1) }
+    }
+
+    if (prefs.compactControls) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) { Text("Lost Control") }
+            TextButton(onClick = onOpenOptions, modifier = Modifier.heightIn(min = 48.dp)) { Text("Sound & options") }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Lost Control")
+            }
+            SessionToggleChips(
+                isLowLight = isLowLight,
+                headphonesConnected = headphonesConnected,
+                speakerOverride = speakerOverride,
+                audioCuesEnabled = audioCuesEnabled,
+                ambientSound = ambientSound,
+                onToggleLowLight = onToggleLowLight,
+                onSetAmbient = onSetAmbient,
+                onToggleAudioCues = onToggleAudioCues,
+                onToggleSpeakerOverride = onToggleSpeakerOverride
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionToggleChips(
+    isLowLight: Boolean,
+    headphonesConnected: Boolean,
+    speakerOverride: Boolean,
+    audioCuesEnabled: Boolean,
+    ambientSound: AmbientSoundType,
+    onToggleLowLight: () -> Unit,
+    onSetAmbient: (AmbientSoundType) -> Unit,
+    onToggleAudioCues: (Boolean) -> Unit,
+    onToggleSpeakerOverride: (Boolean) -> Unit
+) {
+    FilterChip(selected = isLowLight, onClick = onToggleLowLight, label = { Text("Low-Light") })
+    FilterChip(selected = audioCuesEnabled, onClick = { onToggleAudioCues(!audioCuesEnabled) }, label = { Text("Voice Cues") })
+    if (!headphonesConnected) {
+        FilterChip(
+            selected = speakerOverride,
+            onClick = { onToggleSpeakerOverride(!speakerOverride) },
+            label = { Text("Speaker Override") }
+        )
+    }
+    AmbientSoundType.entries.forEach { amb ->
+        FilterChip(selected = ambientSound == amb, onClick = { onSetAmbient(amb) }, label = { Text(amb.label) })
+    }
+}
+
+/** Live-editable look and feel; changes apply to the running session straight away. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SessionOptionsSheet(
+    prefs: SessionDisplayPrefs,
+    isLowLight: Boolean,
+    headphonesConnected: Boolean,
+    speakerOverride: Boolean,
+    audioCuesEnabled: Boolean,
+    ambientSound: AmbientSoundType,
+    onUpdatePrefs: (SessionDisplayPrefs) -> Unit,
+    onToggleLowLight: () -> Unit,
+    onSetAmbient: (AmbientSoundType) -> Unit,
+    onToggleAudioCues: (Boolean) -> Unit,
+    onToggleSpeakerOverride: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Session options", style = MaterialTheme.typography.titleLarge)
+            SessionDisplaySettings(prefs = prefs, onUpdate = onUpdatePrefs)
+            HorizontalDivider()
+            Text("Sound and light", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SessionToggleChips(
+                    isLowLight = isLowLight,
+                    headphonesConnected = headphonesConnected,
+                    speakerOverride = speakerOverride,
+                    audioCuesEnabled = audioCuesEnabled,
+                    ambientSound = ambientSound,
+                    onToggleLowLight = onToggleLowLight,
+                    onSetAmbient = onSetAmbient,
+                    onToggleAudioCues = onToggleAudioCues,
+                    onToggleSpeakerOverride = onToggleSpeakerOverride
+                )
+            }
+        }
+    }
+}
+
+/** Shared by the in-session sheet and the Edge Mode Train tab. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SessionDisplaySettings(prefs: SessionDisplayPrefs, onUpdate: (SessionDisplayPrefs) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Visual", style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SessionVisualStyle.entries.forEach { s ->
+                FilterChip(
+                    selected = prefs.visualStyle == s,
+                    onClick = { onUpdate(prefs.copy(visualStyle = s)) },
+                    label = { Text(s.label) }
+                )
+            }
+        }
+        Text("Visual size", style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SessionVisualSize.entries.forEach { s ->
+                FilterChip(
+                    selected = prefs.visualSize == s,
+                    onClick = { onUpdate(prefs.copy(visualSize = s)) },
+                    label = { Text(s.label) }
+                )
+            }
+        }
+        Text("Tempo reacts to arousal", style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ArousalTempoResponse.entries.forEach { r ->
+                FilterChip(
+                    selected = prefs.arousalTempo == r,
+                    onClick = { onUpdate(prefs.copy(arousalTempo = r)) },
+                    label = { Text(r.label) }
+                )
+            }
+        }
+        Text(
+            prefs.arousalTempo.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SettingSwitch("Colour shifts with arousal", prefs.arousalColors) { onUpdate(prefs.copy(arousalColors = it)) }
+        SettingSwitch("Buzz when entering High or Edge", prefs.zoneHaptics) { onUpdate(prefs.copy(zoneHaptics = it)) }
+        SettingSwitch("Show zone prompts", prefs.zonePrompts) { onUpdate(prefs.copy(zonePrompts = it)) }
+        SettingSwitch("Show arousal graph", prefs.showSparkline) { onUpdate(prefs.copy(showSparkline = it)) }
+        SettingSwitch("Compact controls", prefs.compactControls) { onUpdate(prefs.copy(compactControls = it)) }
+    }
+}
+
+@Composable
+private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun IsolatedTimerDisplay(elapsedSec: Long, phaseRemSec: Long, fgColor: Color, visualSide: Dp) {
     val mainText = remember(elapsedSec) { formatMmSs(elapsedSec) }
+    val style = when {
+        visualSide < 170.dp -> MaterialTheme.typography.headlineMedium
+        visualSide < 250.dp -> MaterialTheme.typography.displaySmall
+        visualSide < 340.dp -> MaterialTheme.typography.displayMedium
+        else -> MaterialTheme.typography.displayLarge
+    }
     Text(
         text = mainText,
-        style = MaterialTheme.typography.displayLarge,
+        style = style,
         color = fgColor,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Bold,
+        maxLines = 1
     )
     if (phaseRemSec > 0L) {
         Text(

@@ -82,7 +82,29 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     @Volatile
     private var liveTempoBpm: Int = 0
 
+    private val _displayPrefs = MutableStateFlow(SessionDisplayPrefs())
+    val displayPrefs: StateFlow<SessionDisplayPrefs> = _displayPrefs.asStateFlow()
+
+    fun updateDisplayPrefs(prefs: SessionDisplayPrefs) {
+        _displayPrefs.value = prefs
+        applyArousalTempo(prefs.arousalTempo)
+        viewModelScope.launch { app.vaultConfigStore.updateSessionDisplay(prefs) }
+    }
+
+    private fun applyArousalTempo(response: ArousalTempoResponse) {
+        val st = engine.setArousalTempoResponse(response)
+        if (_isSessionScreenOpen.value) publish(st, force = true)
+    }
+
     init {
+        // Display prefs live in DataStore; the tempo response is pushed into the engine so the
+        // metronome, haptic pulse and ring speed all follow arousal the same way.
+        viewModelScope.launch {
+            app.vaultConfigStore.sessionDisplayFlow.collect { prefs ->
+                _displayPrefs.value = prefs
+                applyArousalTempo(prefs.arousalTempo)
+            }
+        }
         app.keySession.registerPreLockCallback {
             flushAndPauseOnLockSync()
         }
@@ -405,7 +427,13 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onArousalSliderChange(level: Int) {
-        publish(engine.updateArousal(level))
+        val before = ArousalTempo.zone(engine.currentState.currentArousal)
+        val st = engine.updateArousal(level)
+        val after = ArousalTempo.zone(st.currentArousal)
+        if (after.ordinal > before.ordinal && _displayPrefs.value.zoneHaptics) {
+            cueController.triggerZoneCue(after)
+        }
+        publish(st)
     }
 
     fun onLostControlTap() {

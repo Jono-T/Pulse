@@ -297,9 +297,22 @@ private fun MetricTile(label: String, value: String, modifier: Modifier = Modifi
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(value, style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Three tiles share a row, so the number shrinks on narrow phones instead of wrapping.
+        BoxWithConstraints(modifier = Modifier.padding(14.dp)) {
+            val valueStyle = when {
+                maxWidth < 90.dp -> MaterialTheme.typography.headlineMedium
+                maxWidth < 140.dp -> MaterialTheme.typography.headlineLarge
+                else -> MaterialTheme.typography.displayMedium
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(value, style = valueStyle, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2
+                )
+            }
         }
     }
 }
@@ -319,14 +332,16 @@ private fun MonthlyCadenceHeatmap(activeDays: Set<String>) {
             for (row in 0 until 4) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     for (col in 0 until 7) {
                         val (dayKey, dayNum) = daysList[row * 7 + col]
                         val active = dayKey in activeDays
+                        // Cells share the row width so the grid fits any phone width.
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .weight(1f)
+                                .height(34.dp)
                                 .clip(MaterialTheme.shapes.small)
                                 .background(
                                     if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)

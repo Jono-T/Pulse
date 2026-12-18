@@ -70,8 +70,23 @@ class SessionEngine(
     private var recoveryStartedMonoMillis: Long? = null
     private var deck: ChallengeDeck? = null
     private var lockedFinishRoll: Int? = null
+    /** Plan tempo before the arousal response is applied; currentBpm is derived from it. */
+    private var planBpm: Int = 70
+    private var arousalTempo: ArousalTempoResponse = ArousalTempoResponse.OFF
 
     val currentState: SessionLiveState get() = state
+
+    /** Changes how tempo reacts to arousal; takes effect immediately, including mid-session. */
+    fun setArousalTempoResponse(response: ArousalTempoResponse): SessionLiveState {
+        arousalTempo = response
+        if (state.phase != SessionPhase.IDLE && state.phase != SessionPhase.COMPLETE) {
+            state = state.copy(currentBpm = livePlanBpm())
+        }
+        return state
+    }
+
+    private fun livePlanBpm(arousal: Int = state.currentArousal): Int =
+        ArousalTempo.adjust(planBpm, arousal, arousalTempo)
 
     fun drainPendingEvents(): List<LoggedEdgeEvent> {
         if (pendingEventBuffer.isEmpty()) return emptyList()
@@ -258,6 +273,7 @@ class SessionEngine(
         recoveryStartedMonoMillis = null
 
         val firstStep = steps.firstOrNull()
+        planBpm = firstStep?.baseBpm ?: 70
         val startPhase = firstStep?.phase ?: SessionPhase.BUILD
         val startDur = firstStep?.durationMillis ?: 0L
         targetBuildSec = ((firstStep?.durationMillis ?: 90_000L) / 1000L).toInt()
@@ -272,7 +288,7 @@ class SessionEngine(
             phase = startPhase,
             phaseDurationMillis = startDur,
             phaseRemainingMillis = startDur,
-            currentBpm = firstStep?.baseBpm ?: 70,
+            currentBpm = ArousalTempo.adjust(firstStep?.baseBpm ?: 70, 3, arousalTempo),
             finishOddsPercent = finishOdds,
             oddsHidden = oddsHidden
         )
@@ -352,7 +368,7 @@ class SessionEngine(
             (cue != null && state.phase == SessionPhase.BUILD && phaseElapsedInStepMillis >= cue)
 
         var rem = state.phaseRemainingMillis
-        var bpm = state.currentBpm
+        var bpm = planBpm
         if (steps.isNotEmpty() && state.phaseDurationMillis > 0L) {
             rem = (rem - slice).coerceAtLeast(0L)
             val progress = 1f - (rem.toFloat() / state.phaseDurationMillis.toFloat())
@@ -360,10 +376,11 @@ class SessionEngine(
                 bpm = TempoCalculator.computeBpm(it.tempoPattern, progress, it.baseBpm, it.maxBpm, stepIndex)
             }
         }
+        planBpm = bpm
         state = state.copy(
             totalActiveMillis = newActive,
             phaseRemainingMillis = rem,
-            currentBpm = bpm,
+            currentBpm = livePlanBpm(),
             approachWarningTriggered = approach,
             breakNudgeMessage = breakMsg
         )
@@ -396,8 +413,9 @@ class SessionEngine(
                 phaseDurationMillis = next.durationMillis,
                 phaseRemainingMillis = next.durationMillis,
                 tempoPattern = next.tempoPattern,
-                currentBpm = next.baseBpm
+                currentBpm = ArousalTempo.adjust(next.baseBpm, state.currentArousal, arousalTempo)
             )
+            planBpm = next.baseBpm
             if (state.mode == SessionMode.DECK && next.phase == SessionPhase.BUILD) {
                 drawNextCard()
             }
@@ -521,7 +539,8 @@ class SessionEngine(
         recordEvent("AROUSAL_SAMPLE", arousalLevel = clamped)
         state = state.copy(
             currentArousal = clamped,
-            arousalTrace = trace
+            arousalTrace = trace,
+            currentBpm = livePlanBpm(clamped)
         )
         return state
     }
@@ -671,6 +690,8 @@ class SessionEngine(
             currentCardInstruction = cp.cardInstruction,
             events = pastEvents
         )
+        planBpm = steps.getOrNull(stepIndex)?.baseBpm ?: 70
+        state = state.copy(currentBpm = livePlanBpm())
         return state
     }
 
