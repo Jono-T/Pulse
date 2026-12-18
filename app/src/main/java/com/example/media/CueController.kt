@@ -37,7 +37,30 @@ enum class AmbientSoundType(val label: String) {
     RAIN("Soft Rain")
 }
 
+/** How much the phone vibrates during a session. */
+enum class HapticsMode(val label: String) {
+    ALL("All"),
+    CUES_ONLY("Cues only"),
+    OFF("Off");
+
+    fun next(): HapticsMode = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromName(name: String?): HapticsMode = entries.firstOrNull { it.name == name } ?: ALL
+    }
+}
+
 class CueController(private val context: Context) {
+
+    /** ALL: pace ticks and cues. CUES_ONLY: phase and edge cues, no pace ticks. OFF: no vibration. */
+    @Volatile
+    var hapticsMode: HapticsMode = HapticsMode.ALL
+
+    /** When on, an audible click plays on every pace beat (needs headphones or speaker override). */
+    @Volatile
+    var metronomeEnabled: Boolean = false
+
+    private var clickTrack: AudioTrack? = null
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -109,7 +132,7 @@ class CueController(private val context: Context) {
     }
 
     fun triggerPhaseCue(phase: SessionPhase, hapticStyle: HapticStyle, playAudioCue: Boolean) {
-        vibratePhase(phase, hapticStyle)
+        if (hapticsMode != HapticsMode.OFF) vibratePhase(phase, hapticStyle)
         if (playAudioCue && canPlayAudio()) {
             val rawId = when (phase) {
                 SessionPhase.BUILD -> R.raw.cue_build
@@ -124,12 +147,14 @@ class CueController(private val context: Context) {
     }
 
     fun triggerApproachCue(playAudioCue: Boolean) {
-        vibrateWaveform(longArrayOf(0, 45, 70, 45), intArrayOf(0, 120, 0, 180))
+        if (hapticsMode != HapticsMode.OFF) {
+            vibrateWaveform(longArrayOf(0, 45, 70, 45), intArrayOf(0, 120, 0, 180))
+        }
         if (playAudioCue && canPlayAudio()) playBundledWavAsync(R.raw.cue_approach)
     }
 
     fun triggerEdgeTapCue(playAudioCue: Boolean) {
-        vibrateWaveform(longArrayOf(0, 70), intArrayOf(0, 210))
+        if (hapticsMode != HapticsMode.OFF) vibrateWaveform(longArrayOf(0, 70), intArrayOf(0, 210))
         if (playAudioCue && canPlayAudio()) playBundledWavAsync(R.raw.cue_edge)
     }
 
@@ -139,7 +164,8 @@ class CueController(private val context: Context) {
             while (isActive && isActiveProvider()) {
                 val bpm = bpmProvider()
                 if (bpm > 0) {
-                    vibrateTick(style)
+                    if (hapticsMode == HapticsMode.ALL) vibrateTick(style)
+                    if (metronomeEnabled && canPlayAudio()) playClick()
                     val intervalMs = (60_000L / bpm).coerceIn(320L, 2500L)
                     delay(intervalMs)
                 } else {
@@ -152,6 +178,48 @@ class CueController(private val context: Context) {
     fun stopTempoLoop() {
         tempoJob?.cancel()
         tempoJob = null
+        releaseClick()
+    }
+
+    /** Plays one short metronome click. The track is built once and replayed for tight timing. */
+    private fun playClick() {
+        val track = clickTrack ?: buildClickTrack()?.also { clickTrack = it } ?: return
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.stop()
+            track.reloadStaticData()
+            track.play()
+        }.onFailure { releaseClick() }
+    }
+
+    private fun buildClickTrack(): AudioTrack? = runCatching {
+        val pcm = MetronomeClick.pcm()
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(MetronomeClick.SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(pcm.size * 2)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        track.write(pcm, 0, pcm.size)
+        track
+    }.getOrNull()
+
+    private fun releaseClick() {
+        clickTrack?.let { t ->
+            runCatching { t.stop() }
+            runCatching { t.release() }
+        }
+        clickTrack = null
     }
 
     fun startAmbient(type: AmbientSoundType) {
@@ -341,6 +409,22 @@ class CueController(private val context: Context) {
         } else {
             @Suppress("DEPRECATION")
             vib.vibrate(timings, -1)
+        }
+    }
+}
+
+/** A short wood-block style click: a fast-decaying 1.6 kHz tone with a little body at 800 Hz. */
+internal object MetronomeClick {
+    const val SAMPLE_RATE = 22050
+    private const val DURATION_MS = 28
+
+    fun pcm(): ShortArray {
+        val n = SAMPLE_RATE * DURATION_MS / 1000
+        return ShortArray(n) { i ->
+            val t = i.toDouble() / SAMPLE_RATE
+            val env = kotlin.math.exp(-t * 180.0)
+            val v = (0.75 * sin(2.0 * PI * 1600.0 * t) + 0.25 * sin(2.0 * PI * 800.0 * t)) * env * 0.7
+            (v.coerceIn(-1.0, 1.0) * 32767.0).toInt().toShort()
         }
     }
 }

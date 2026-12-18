@@ -54,6 +54,29 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private val _speakerOverride = MutableStateFlow(false)
     val speakerOverride: StateFlow<Boolean> = _speakerOverride.asStateFlow()
 
+    // Session sound and feel options. Plain preferences, not the vault, since they hold no
+    // personal data; the key names stay neutral.
+    private val sessionPrefs = app.getSharedPreferences("session_prefs", android.content.Context.MODE_PRIVATE)
+
+    private val _metronomeEnabled = MutableStateFlow(sessionPrefs.getBoolean(PREF_CLICK, false))
+    val metronomeEnabled: StateFlow<Boolean> = _metronomeEnabled.asStateFlow()
+
+    private val _hapticsMode = MutableStateFlow(com.example.media.HapticsMode.fromName(sessionPrefs.getString(PREF_HAPTICS, null)))
+    val hapticsMode: StateFlow<com.example.media.HapticsMode> = _hapticsMode.asStateFlow()
+
+    private val _edgeRestSec = MutableStateFlow(
+        sessionPrefs.getInt(PREF_EDGE_REST, EdgeRestOverride.DEFAULT_REST_SEC)
+            .takeIf { it in EdgeRestOverride.REST_CHOICES_SEC } ?: EdgeRestOverride.DEFAULT_REST_SEC
+    )
+    val edgeRestSec: StateFlow<Int> = _edgeRestSec.asStateFlow()
+
+    /** Active-time point where an Edge-tap rest ends in a Sync to audio session; 0 when none. */
+    private var edgeRestUntilActiveMs: Long = 0L
+    private var edgeRestLengthMs: Long = 0L
+
+    private val _isAudioSyncSession = MutableStateFlow(false)
+    val isAudioSyncSession: StateFlow<Boolean> = _isAudioSyncSession.asStateFlow()
+
     private val _postSessionAwaitingSave = MutableStateFlow(false)
     val postSessionAwaitingSave: StateFlow<Boolean> = _postSessionAwaitingSave.asStateFlow()
 
@@ -413,6 +436,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 enableBreakNudges = false
             )
             audioSyncSessionId = st.sessionId
+            _isAudioSyncSession.value = true
             onSessionStarted(st, HapticStyle.STANDARD)
             syncedPlayer.playFrom(0L)
         }
@@ -424,6 +448,8 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private fun stopAudioSyncPlayback() {
         syncedPlayer.release()
         audioSyncSessionId = null
+        _isAudioSyncSession.value = false
+        edgeRestUntilActiveMs = 0L
         _audioSyncNotes.value = emptyList()
         _audioSyncTrackName.value = null
     }
@@ -637,6 +663,10 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun onSessionStarted(st: SessionLiveState, hapticStyle: HapticStyle) {
         activeHapticStyle = hapticStyle
+        edgeRestUntilActiveMs = 0L
+        if (!isAudioSyncActive()) _isAudioSyncSession.value = false
+        cueController.hapticsMode = _hapticsMode.value
+        cueController.metronomeEnabled = _metronomeEnabled.value
         lastWrittenCheckpoint = null
         publish(st, force = true)
         _isSessionScreenOpen.value = true
@@ -700,7 +730,15 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /** Clock flows update every tick; the full state only when something the layout draws changes. */
-    private fun publish(st: SessionLiveState, force: Boolean = false) {
+    private fun publish(raw: SessionLiveState, force: Boolean = false): SessionLiveState {
+        val st = if (edgeRestUntilActiveMs > 0L) {
+            EdgeRestOverride.apply(raw, edgeRestUntilActiveMs, edgeRestLengthMs).also {
+                // Rest is over: drop the override so the audio's plan shows again.
+                if (raw.totalActiveMillis >= edgeRestUntilActiveMs) edgeRestUntilActiveMs = 0L
+            }
+        } else {
+            raw
+        }
         _visibleElapsedSec.value = st.totalActiveMillis / 1000L
         _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
         liveTempoBpm = if (st.phase == SessionPhase.BUILD) st.currentBpm else 0
@@ -709,11 +747,12 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             lastLayoutKey = key
             _sessionState.value = st
         }
+        return st
     }
 
-    private fun syncStateAndCues(st: SessionLiveState, style: HapticStyle) {
+    private fun syncStateAndCues(raw: SessionLiveState, style: HapticStyle) {
         val prevApproach = _sessionState.value.approachWarningTriggered
-        publish(st)
+        val st = publish(raw)
         if (st.phase != lastPhaseObserved) {
             lastPhaseObserved = st.phase
             if (st.phase != SessionPhase.COMPLETE && st.phase != SessionPhase.IDLE && st.phase != SessionPhase.PAUSED) {
@@ -727,6 +766,15 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onEdgeTap() {
         val st = engine.recordEdge()
+        if (isAudioSyncActive() && st.phase != SessionPhase.COMPLETE && st.phase != SessionPhase.PAUSED) {
+            // Stop the pace for a rest, overriding the audio's plan, then pick back up with it.
+            edgeRestLengthMs = _edgeRestSec.value * 1000L
+            edgeRestUntilActiveMs = st.totalActiveMillis + edgeRestLengthMs
+            lastPhaseObserved = SessionPhase.REST
+            publish(st, force = true)
+            cueController.triggerEdgeTapCue(_audioCuesEnabled.value)
+            return
+        }
         syncStateAndCues(st, activeHapticStyle)
         if (st.phase == SessionPhase.COMPLETE) {
             onReachedComplete()
@@ -753,8 +801,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onResumeTap() {
         val wasPhase = lastPhaseObserved
-        val st = engine.resumeSession()
-        publish(st, force = true)
+        val st = publish(engine.resumeSession(), force = true)
         if (st.phase != SessionPhase.PAUSED && st.phase != SessionPhase.COMPLETE) {
             lastPhaseObserved = st.phase
             if (wasPhase == SessionPhase.PAUSED) {
@@ -864,6 +911,32 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setAudioCuesEnabled(enabled: Boolean) {
         _audioCuesEnabled.value = enabled
+    }
+
+    fun setMetronomeEnabled(enabled: Boolean) {
+        _metronomeEnabled.value = enabled
+        cueController.metronomeEnabled = enabled
+        sessionPrefs.edit().putBoolean(PREF_CLICK, enabled).apply()
+    }
+
+    fun cycleHapticsMode() {
+        val next = _hapticsMode.value.next()
+        _hapticsMode.value = next
+        cueController.hapticsMode = next
+        sessionPrefs.edit().putString(PREF_HAPTICS, next.name).apply()
+    }
+
+    fun cycleEdgeRest() {
+        val next = EdgeRestOverride.nextChoice(_edgeRestSec.value)
+        _edgeRestSec.value = next
+        sessionPrefs.edit().putInt(PREF_EDGE_REST, next).apply()
+    }
+
+    /** Ends an Edge-tap rest early so the audio's pace comes straight back. */
+    fun endEdgeRestNow() {
+        if (edgeRestUntilActiveMs == 0L) return
+        edgeRestUntilActiveMs = 0L
+        syncStateAndCues(engine.advanceTime(), activeHapticStyle)
     }
 
     fun setSpeakerOverride(enabled: Boolean) {
@@ -1114,5 +1187,11 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
+    }
+
+    private companion object {
+        const val PREF_CLICK = "pace_click"
+        const val PREF_HAPTICS = "haptics_mode"
+        const val PREF_EDGE_REST = "tap_rest_sec"
     }
 }

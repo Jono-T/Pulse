@@ -84,7 +84,15 @@ fun ActiveSessionScreen(
     onSelectCompareSession: (String?) -> Unit,
     onCloseFinished: () -> Unit,
     audioTrackName: String? = null,
-    audioNotes: List<Pair<Long, String>> = emptyList()
+    audioNotes: List<Pair<Long, String>> = emptyList(),
+    metronomeEnabled: Boolean = false,
+    hapticsMode: com.example.media.HapticsMode = com.example.media.HapticsMode.ALL,
+    isAudioSyncSession: Boolean = false,
+    edgeRestSec: Int = com.example.engine.EdgeRestOverride.DEFAULT_REST_SEC,
+    onToggleMetronome: (Boolean) -> Unit = {},
+    onCycleHaptics: () -> Unit = {},
+    onCycleEdgeRest: () -> Unit = {},
+    onEndEdgeRest: () -> Unit = {}
 ) {
     val view = LocalView.current
     val activity = LocalActivity.current
@@ -398,6 +406,13 @@ fun ActiveSessionScreen(
                     ) { Text(if (state.phase == SessionPhase.PAUSED) "Resume" else "Pause") }
                 }
 
+                if (isAudioSyncSession && state.currentCardTitle == com.example.engine.EdgeRestOverride.CARD_TITLE) {
+                    OutlinedButton(
+                        onClick = onEndEdgeRest,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) { Text("Back to the audio's pace now") }
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -418,6 +433,23 @@ fun ActiveSessionScreen(
                         onClick = { onToggleAudioCues(!audioCuesEnabled) },
                         label = { Text("Voice Cues") }
                     )
+                    FilterChip(
+                        selected = metronomeEnabled,
+                        onClick = { onToggleMetronome(!metronomeEnabled) },
+                        label = { Text("Metronome") }
+                    )
+                    FilterChip(
+                        selected = hapticsMode != com.example.media.HapticsMode.OFF,
+                        onClick = onCycleHaptics,
+                        label = { Text("Haptics: ${hapticsMode.label}") }
+                    )
+                    if (isAudioSyncSession) {
+                        FilterChip(
+                            selected = true,
+                            onClick = onCycleEdgeRest,
+                            label = { Text("Edge rest: ${edgeRestSec}s") }
+                        )
+                    }
                     if (!headphonesConnected) {
                         FilterChip(
                             selected = speakerOverride,
