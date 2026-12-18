@@ -61,8 +61,10 @@ fun EdgeModeHubScreen(
     displayPrefs: SessionDisplayPrefs = SessionDisplayPrefs(),
     onUpdateDisplayPrefs: (SessionDisplayPrefs) -> Unit = {}
 ) {
-    var subTab by remember { mutableIntStateOf(0) }
+    var subTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
+    // Back from an inner tab returns to Train before leaving Edge Mode.
+    BackHandler(enabled = subTab != 0) { subTab = 0 }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScrollableTabRow(selectedTabIndex = subTab, edgePadding = 12.dp) {
