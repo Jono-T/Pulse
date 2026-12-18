@@ -203,7 +203,8 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                                 }
                             }
                         }
-                        notes += if (aiPace == null) paceNotes.map { it } + "Using phrases and voice instead."
+                        val tip = if (aiPace == null && !ai.backupChatUsable) listOf("Tip: add a free backup AI for pacing in Settings (OpenRouter free).") else emptyList()
+                        notes += if (aiPace == null) paceNotes + "Using phrases and voice instead." + tip
                         else paceNotes.map { "$it Used the next service instead." }
                     } else if (aiPace == null) {
                         notes += "Online analysis is off, so phrases and voice set the pace."
@@ -342,6 +343,10 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             m4a?.delete()
         }
     }
+
+    /** Models the backup service offers, for the picker in Settings. */
+    suspend fun listBackupModels(baseUrl: String, apiKey: String): Result<List<String>> =
+        backupClient.listModels(baseUrl, apiKey)
 
     /** The latest track analysis, for export. */
     private var lastAudioRecord: AudioAnalysisRecord? = null

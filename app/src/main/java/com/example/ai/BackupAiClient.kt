@@ -103,6 +103,32 @@ class BackupAiClient {
         return parseChat(response, durationMillis, host)
     }
 
+    /** Model ids the service offers (`GET /models`), sorted, for picking one in Settings. */
+    suspend fun listModels(baseUrl: String, apiKey: String): kotlin.Result<List<String>> {
+        val host = AiSettings.validBackupHost(baseUrl) ?: return kotlin.Result.failure(IllegalArgumentException("Enter a valid https base URL first."))
+        if (apiKey.isBlank()) return kotlin.Result.failure(IllegalArgumentException("Enter the API key first."))
+        return try {
+            val r = NetworkGate.request(
+                "GET", baseUrl.trim().trimEnd('/') + "/models",
+                mapOf("Authorization" to "Bearer ${apiKey.trim()}"), host = host
+            )
+            kotlin.Result.success(parseModels(r.body))
+        } catch (e: NetworkGate.HttpError) {
+            kotlin.Result.failure(IllegalStateException(httpMessage(e.code, host)))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            kotlin.Result.failure(IllegalStateException("Couldn't reach $host (${e.javaClass.simpleName})."))
+        }
+    }
+
+    internal fun parseModels(body: String): List<String> {
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
+        val data = (root["data"] as? JsonArray) ?: (root["models"] as? JsonArray) ?: return emptyList()
+        return data.mapNotNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.content }
+            .filter { validModel(it) != null }.distinct().sorted()
+    }
+
     internal fun parseTranscription(body: String, durationMillis: Long): TranscribeResult {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             ?: return TranscribeResult.Failed("The backup transcript wasn't readable.")

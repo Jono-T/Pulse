@@ -523,7 +523,8 @@ private fun PulseUnlockedApp(
                                 savedAnalyses = savedAnalyses,
                                 onDeleteSavedAnalysis = { edgeVm.deleteSavedAnalysis(it) },
                                 onClearSavedAnalyses = { edgeVm.clearSavedAnalyses() },
-                                onExportSavedAnalysis = { id, uri -> edgeVm.exportSavedAnalysis(id, uri) }
+                                onExportSavedAnalysis = { id, uri -> edgeVm.exportSavedAnalysis(id, uri) },
+                                loadBackupModels = { url, key -> edgeVm.listBackupModels(url, key) }
                             )
                         }
                     }

@@ -82,3 +82,14 @@ class DeepgramAndOrderTest {
         assertTrue(s.copy(enabled = false).transcriptionOrder.isEmpty())
     }
 }
+
+class BackupModelListTest {
+    @Test
+    fun readsOpenAiStyleModelList() {
+        val ids = com.example.ai.BackupAiClient().parseModels(
+            """{"data":[{"id":"z-model"},{"id":"openrouter/free"},{"id":"meta-llama/llama-3.3-70b-instruct:free"},{"id":"bad id"}]}"""
+        )
+        assertEquals(listOf("meta-llama/llama-3.3-70b-instruct:free", "openrouter/free", "z-model"), ids)
+        assertTrue(com.example.ai.BackupAiClient().parseModels("nope").isEmpty())
+    }
+}

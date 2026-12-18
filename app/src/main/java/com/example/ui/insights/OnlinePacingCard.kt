@@ -242,7 +242,13 @@ fun SavedAnalysesCard(
  * on the one https address typed here.
  */
 @Composable
-fun BackupAiCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
+fun BackupAiCard(
+    settings: AiSettings,
+    onSave: (AiSettings) -> Unit,
+    loadModels: suspend (baseUrl: String, apiKey: String) -> Result<List<String>> = { _, _ -> Result.success(emptyList()) }
+) {
+    var pickFor by remember { mutableStateOf<String?>(null) } // "chat" or "stt"
+    var usePacingFirst by remember { mutableStateOf(true) }
     var baseUrl by remember(settings.backupBaseUrl) { mutableStateOf(settings.backupBaseUrl) }
     var keyDraft by remember { mutableStateOf("") }
     var chatModel by remember(settings.backupChatModel) { mutableStateOf(settings.backupChatModel) }
@@ -263,14 +269,19 @@ fun BackupAiCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    Triple("Groq", "https://api.groq.com/openai/v1", "whisper-large-v3"),
-                    Triple("OpenRouter", "https://openrouter.ai/api/v1", ""),
-                    Triple("xAI", "https://api.x.ai/v1", ""),
-                    Triple("OpenAI", "https://api.openai.com/v1", "whisper-1")
-                ).forEach { (label, url, stt) ->
-                    AssistChip(onClick = { baseUrl = url; sttModel = stt }, label = { Text(label) })
+                    BackupPreset("OpenRouter (free)", "https://openrouter.ai/api/v1", FREE_OPENROUTER_MODEL, ""),
+                    BackupPreset("Groq (free tier)", "https://api.groq.com/openai/v1", "", "whisper-large-v3"),
+                    BackupPreset("xAI", "https://api.x.ai/v1", "", ""),
+                    BackupPreset("OpenAI", "https://api.openai.com/v1", "", "whisper-1")
+                ).forEach { p ->
+                    AssistChip(onClick = { baseUrl = p.url; chatModel = p.chat; sttModel = p.stt }, label = { Text(p.label) })
                 }
             }
+            Text(
+                "Free option: OpenRouter's \"$FREE_OPENROUTER_MODEL\" picks a free model for each request. Make a free key at openrouter.ai, tap OpenRouter (free), paste the key and save. Free models have daily limits; when one is hit, Pulse falls back to phrases and voice.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
             OutlinedTextField(
                 value = baseUrl,
                 onValueChange = { baseUrl = it.trim() },
@@ -300,16 +311,33 @@ fun BackupAiCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
                 label = { Text("Chat model for pacing (blank = don't use)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                trailingIcon = { TextButton(onClick = { pickFor = "chat" }) { Text("Choose") } },
                 modifier = Modifier.fillMaxWidth()
             )
+            if (chatModel.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = usePacingFirst, onCheckedChange = { usePacingFirst = it })
+                    Text("Use it for scene pacing instead of Gemini", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             OutlinedTextField(
                 value = sttModel,
                 onValueChange = { sttModel = it.trim() },
                 label = { Text("Transcription model (blank = don't use)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                trailingIcon = { TextButton(onClick = { pickFor = "stt" }) { Text("Choose") } },
                 modifier = Modifier.fillMaxWidth()
             )
+            pickFor?.let { target ->
+                ModelPickerDialog(
+                    baseUrl = baseUrl,
+                    apiKey = keyDraft.ifBlank { settings.backupApiKey },
+                    loadModels = loadModels,
+                    onPick = { id -> if (target == "chat") chatModel = id else sttModel = id; pickFor = null },
+                    onDismiss = { pickFor = null }
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
@@ -318,7 +346,8 @@ fun BackupAiCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
                                 backupBaseUrl = baseUrl,
                                 backupApiKey = keyDraft.ifBlank { settings.backupApiKey },
                                 backupChatModel = chatModel,
-                                backupTranscribeModel = sttModel
+                                backupTranscribeModel = sttModel,
+                                paceProvider = if (chatModel.isNotBlank() && usePacingFirst) AiSettings.PROVIDER_BACKUP else settings.paceProvider
                             )
                         )
                         keyDraft = ""
@@ -388,4 +417,64 @@ fun DeepgramCard(settings: AiSettings, onSave: (AiSettings) -> Unit) {
             }
         }
     }
+}
+
+private data class BackupPreset(val label: String, val url: String, val chat: String, val stt: String)
+
+/** OpenRouter's router that sends each request to one of its free models. */
+const val FREE_OPENROUTER_MODEL = "openrouter/free"
+
+/** Lists the service's models (GET /models) with a search box and a "free only" filter. */
+@Composable
+private fun ModelPickerDialog(
+    baseUrl: String,
+    apiKey: String,
+    loadModels: suspend (String, String) -> Result<List<String>>,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var models by remember { mutableStateOf<List<String>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var freeOnly by remember { mutableStateOf(baseUrl.contains("openrouter", ignoreCase = true)) }
+    LaunchedEffect(baseUrl, apiKey) {
+        loadModels(baseUrl, apiKey).onSuccess { models = it }.onFailure { error = it.message ?: "Couldn't load models." }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose a model") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it }, singleLine = true,
+                    label = { Text("Search") }, modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = freeOnly, onCheckedChange = { freeOnly = it })
+                    Text("Free models only (OpenRouter)", style = MaterialTheme.typography.bodyMedium)
+                }
+                val list = models
+                when {
+                    error != null -> Text(error!!, color = MaterialTheme.colorScheme.error)
+                    list == null -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    else -> {
+                        val shown = list.filter {
+                            (!freeOnly || it.endsWith(":free") || it == FREE_OPENROUTER_MODEL) &&
+                                (query.isBlank() || it.contains(query.trim(), ignoreCase = true))
+                        }
+                        if (shown.isEmpty()) Text("No models match.")
+                        androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                            items(shown.size) { i ->
+                                TextButton(onClick = { onPick(shown[i]) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(shown[i], modifier = Modifier.fillMaxWidth(), maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
 }

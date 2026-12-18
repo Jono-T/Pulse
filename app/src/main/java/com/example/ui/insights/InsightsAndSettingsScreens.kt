@@ -258,7 +258,8 @@ fun SettingsAndSecurityScreen(
     savedAnalyses: List<com.example.security.AudioAnalysisCache.Entry> = emptyList(),
     onDeleteSavedAnalysis: (String) -> Unit = {},
     onClearSavedAnalyses: () -> Unit = {},
-    onExportSavedAnalysis: (String, Uri) -> Unit = { _, _ -> }
+    onExportSavedAnalysis: (String, Uri) -> Unit = { _, _ -> },
+    loadBackupModels: suspend (String, String) -> Result<List<String>> = { _, _ -> Result.success(emptyList()) }
 ) {
     var exportPassword by remember { mutableStateOf("") }
     var importPassword by remember { mutableStateOf("") }
@@ -322,7 +323,7 @@ fun SettingsAndSecurityScreen(
             item { OnlinePacingCard(aiSettings, onSaveAiSettings) }
             if (aiSettings.enabled) {
                 item { DeepgramCard(aiSettings, onSaveAiSettings) }
-                item { BackupAiCard(aiSettings, onSaveAiSettings) }
+                item { BackupAiCard(aiSettings, onSaveAiSettings, loadBackupModels) }
             }
             item { SavedAnalysesCard(aiSettings, savedAnalyses, onSaveAiSettings, onDeleteSavedAnalysis, onClearSavedAnalyses, onExportSavedAnalysis) }
         }
