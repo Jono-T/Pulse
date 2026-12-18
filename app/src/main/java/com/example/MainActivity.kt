@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.pm.PackageManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
@@ -36,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.example.data.EntryWithDetails
 import com.example.data.PulseEntryEntity
+import com.example.security.BiometricAuthHelper
 import com.example.ui.VaultViewModel
 import com.example.ui.components.LocalSuppressNextStopLock
 import com.example.ui.composer.EntryComposerDialog
@@ -68,12 +71,37 @@ class MainActivity : FragmentActivity() {
     private var awaitingExternalPickerReturn = false
     private var externalPickerLaunchedAtMonoMs = 0L
 
-    private val screenOffReceiver = object : BroadcastReceiver() {
+    /** True while Pulse is resumed; tracked here because the lifecycle state lags onPause. */
+    private var isResumedNow = false
+
+    /**
+     * Whether the user can see Pulse right now: resumed, focused, screen on and the phone's
+     * own lock screen dismissed. The lock gate only shows the biometric prompt by itself then.
+     */
+    private val canPromptNow = mutableStateOf(false)
+
+    private fun refreshCanPromptNow() {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        canPromptNow.value = isResumedNow &&
+            hasWindowFocus() &&
+            (power?.isInteractive ?: true) &&
+            !(keyguard?.isKeyguardLocked ?: false)
+    }
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                expectingExternalPickerStop = false
-                awaitingExternalPickerReturn = false
-                vaultVm.lockVaultNow()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    expectingExternalPickerStop = false
+                    awaitingExternalPickerReturn = false
+                    canPromptNow.value = false
+                    // Withdraw any prompt so it can't sit waiting over the lock screen.
+                    BiometricAuthHelper.cancelActive()
+                    vaultVm.lockVaultNow()
+                    vaultVm.rearmAutoPrompt()
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> refreshCanPromptNow()
             }
         }
     }
@@ -113,8 +141,12 @@ class MainActivity : FragmentActivity() {
 
         ContextCompat.registerReceiver(
             this,
-            screenOffReceiver,
-            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            screenStateReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         enableEdgeToEdge()
@@ -144,7 +176,9 @@ class MainActivity : FragmentActivity() {
                         isDerivingKey = isDerivingKey,
                         errorMessage = lockError,
                         keyInvalidated = keyInvalidated,
+                        canPromptNow = canPromptNow.value,
                         onSetupVault = { vaultVm.beginInitialSetup(this@MainActivity) },
+                        onAutoUnlock = { vaultVm.autoUnlockIfArmed(this@MainActivity) },
                         onUnlockVault = { vaultVm.beginUnlock(this@MainActivity) },
                         onShowRecovery = { vaultVm.showRecoveryEntry(it) },
                         onRecoverVault = { code -> vaultVm.recoverWithCode(this@MainActivity, code) },
@@ -177,6 +211,19 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         expectingExternalPickerStop = false
         awaitingExternalPickerReturn = false
+        isResumedNow = true
+        refreshCanPromptNow()
+    }
+
+    override fun onPause() {
+        isResumedNow = false
+        canPromptNow.value = false
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        refreshCanPromptNow()
     }
 
     override fun onStop() {
@@ -191,10 +238,11 @@ class MainActivity : FragmentActivity() {
         awaitingExternalPickerReturn = false
         // Immediate unconditional cryptographic lock & memory zeroing on leave
         vaultVm.lockVaultNow()
+        vaultVm.rearmAutoPrompt()
     }
 
     override fun onDestroy() {
-        runCatching { unregisterReceiver(screenOffReceiver) }
+        runCatching { unregisterReceiver(screenStateReceiver) }
         super.onDestroy()
     }
 
