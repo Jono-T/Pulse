@@ -68,6 +68,10 @@ class PulseDatabaseManager(
         }
     }
 
+    /** Raw key of the open database; held until close because the connection pool reuses it. */
+    @Volatile
+    private var openKey: ByteArray? = null
+
     fun markSeeded() {
         seededForCurrentOpen = true
     }
@@ -90,9 +94,15 @@ class PulseDatabaseManager(
                     .fallbackToDestructiveMigration(false)
                     .build()
                     .also { it.openHelper.writableDatabase }
-            } finally {
+            } catch (t: Throwable) {
                 rawKey.fill(0)
+                throw t
             }
+            // SQLCipher keeps a reference to this array and keys every extra WAL reader
+            // connection with it later, so it must stay intact until the database is closed.
+            // Zeroing it here made the next reader connection open with an all-zero key and
+            // crash with "file is not a database". It is wiped in closeOnLockSync().
+            openKey = rawKey
             seededForCurrentOpen = false
             dbInstance = db
             db
@@ -129,11 +139,16 @@ class PulseDatabaseManager(
         val db = dbInstance ?: return
         dbInstance = null
         seededForCurrentOpen = false
-        runCatching {
-            if (db.isOpen) {
-                db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE);").use { it.moveToFirst() }
-                db.close()
+        try {
+            runCatching {
+                if (db.isOpen) {
+                    db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE);").use { it.moveToFirst() }
+                    db.close()
+                }
             }
+        } finally {
+            openKey?.fill(0)
+            openKey = null
         }
     }
 
