@@ -254,6 +254,7 @@ fun ActiveSessionScreen(
             // Landscape phones, foldables and tablets put the visual and the controls side by side.
             val wide = maxWidth > maxHeight && maxWidth >= 560.dp
             val shortScreen = maxHeight < 640.dp
+            val controlsMaxHeight = maxHeight * 0.62f
 
             val topBar: @Composable () -> Unit = {
                 SessionTopBar(
@@ -372,7 +373,7 @@ fun ActiveSessionScreen(
                     // visual keeps at least its minimum size.
                     Column(
                         modifier = Modifier
-                            .heightIn(max = maxHeight * 0.62f)
+                            .heightIn(max = controlsMaxHeight)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(if (shortScreen) 6.dp else 10.dp)
                     ) {
