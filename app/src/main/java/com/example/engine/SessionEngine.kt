@@ -485,6 +485,72 @@ class SessionEngine(
         return state
     }
 
+    /**
+     * Where the session is on its step timeline, in ms from the first step. In a Sync to audio
+     * session this is the position in the track.
+     */
+    fun timelinePositionMillis(): Long {
+        if (steps.isEmpty()) return state.totalActiveMillis
+        val idx = stepIndex.coerceIn(0, steps.lastIndex)
+        val before = (0 until idx).sumOf { steps[it].durationMillis }
+        val dur = steps[idx].durationMillis
+        val rem = if (state.phase == SessionPhase.PAUSED) phaseRemainingBeforePause else state.phaseRemainingMillis
+        return before + (dur - rem.coerceIn(0L, dur))
+    }
+
+    /** Total length of the step timeline: the track length in a Sync to audio session. */
+    fun timelineDurationMillis(): Long = steps.sumOf { it.durationMillis }
+
+    /**
+     * Jumps a Sync to audio session to [targetMillis] on its step timeline, so the pace follows
+     * a seek in the track. Active time is not changed, so session stats stay real. Seeking back
+     * extends the session cap by the same amount so the track can still play to the end.
+     */
+    fun seekTimeline(targetMillis: Long): SessionLiveState {
+        advanceTime()
+        if (state.mode != SessionMode.AUDIO_SYNC || steps.isEmpty()) return state
+        if (state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.IDLE) return state
+        val total = timelineDurationMillis()
+        val target = targetMillis.coerceIn(0L, (total - 1_000L).coerceAtLeast(0L))
+        val current = timelinePositionMillis()
+        if (target < current) {
+            maxSessionMillis = (maxSessionMillis + (current - target)).coerceAtMost(MAX_SESSION_CAP_MS)
+        }
+        var start = 0L
+        var idx = 0
+        while (idx < steps.lastIndex && start + steps[idx].durationMillis <= target) {
+            start += steps[idx].durationMillis
+            idx++
+        }
+        val step = steps[idx]
+        val rem = (start + step.durationMillis - target).coerceIn(1L, step.durationMillis.coerceAtLeast(1L))
+        val progress = if (step.durationMillis > 0L) 1f - rem.toFloat() / step.durationMillis.toFloat() else 0f
+        val bpm = TempoCalculator.computeBpm(step.tempoPattern, progress, step.baseBpm, step.maxBpm, idx)
+        val changedStep = idx != stepIndex
+        stepIndex = idx
+        phaseElapsedInStepMillis = 0L
+        if (state.phase == SessionPhase.PAUSED) {
+            phaseBeforePause = step.phase
+            phaseRemainingBeforePause = rem
+            state = state.copy(
+                phaseDurationMillis = step.durationMillis,
+                phaseRemainingMillis = rem,
+                tempoPattern = step.tempoPattern,
+                currentBpm = bpm
+            )
+        } else {
+            state = state.copy(
+                phase = step.phase,
+                phaseDurationMillis = step.durationMillis,
+                phaseRemainingMillis = rem,
+                tempoPattern = step.tempoPattern,
+                currentBpm = bpm
+            )
+            if (changedStep) recordEvent("PHASE_CHANGE", payload = step.phase.name)
+        }
+        return state
+    }
+
     fun recordCloseCall(): SessionLiveState {
         advanceTime()
         if (state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.IDLE) return state

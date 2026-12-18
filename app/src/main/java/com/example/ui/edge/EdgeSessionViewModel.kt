@@ -74,6 +74,13 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private var edgeRestUntilActiveMs: Long = 0L
     private var edgeRestLengthMs: Long = 0L
 
+    /** Position in the track during a Sync to audio session, in whole seconds. */
+    private val _audioPositionSec = MutableStateFlow(0L)
+    val audioPositionSec: StateFlow<Long> = _audioPositionSec.asStateFlow()
+
+    private val _audioDurationMs = MutableStateFlow(0L)
+    val audioDurationMs: StateFlow<Long> = _audioDurationMs.asStateFlow()
+
     private val _isAudioSyncSession = MutableStateFlow(false)
     val isAudioSyncSession: StateFlow<Boolean> = _isAudioSyncSession.asStateFlow()
 
@@ -437,6 +444,8 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             )
             audioSyncSessionId = st.sessionId
             _isAudioSyncSession.value = true
+            _audioDurationMs.value = engine.timelineDurationMillis()
+            _audioPositionSec.value = 0L
             onSessionStarted(st, HapticStyle.STANDARD)
             syncedPlayer.playFrom(0L)
         }
@@ -450,6 +459,8 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         audioSyncSessionId = null
         _isAudioSyncSession.value = false
         edgeRestUntilActiveMs = 0L
+        _audioDurationMs.value = 0L
+        _audioPositionSec.value = 0L
         _audioSyncNotes.value = emptyList()
         _audioSyncTrackName.value = null
     }
@@ -740,6 +751,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             raw
         }
         _visibleElapsedSec.value = st.totalActiveMillis / 1000L
+        if (_isAudioSyncSession.value) _audioPositionSec.value = engine.timelinePositionMillis() / 1000L
         _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
         liveTempoBpm = if (st.phase == SessionPhase.BUILD) st.currentBpm else 0
         val key = SessionTicker.layoutKey(st)
@@ -808,7 +820,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 cueController.triggerPhaseCue(st.phase, activeHapticStyle, _audioCuesEnabled.value)
             }
             cueController.startObservingAudioDevices()
-            if (isAudioSyncActive()) syncedPlayer.playFrom(st.totalActiveMillis)
+            if (isAudioSyncActive()) syncedPlayer.playFrom(engine.timelinePositionMillis())
             if (sessionLoopJob?.isActive != true || checkpointLoopJob?.isActive != true) {
                 startLoops(activeHapticStyle)
             }
@@ -919,17 +931,38 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         sessionPrefs.edit().putBoolean(PREF_CLICK, enabled).apply()
     }
 
-    fun cycleHapticsMode() {
-        val next = _hapticsMode.value.next()
-        _hapticsMode.value = next
-        cueController.hapticsMode = next
-        sessionPrefs.edit().putString(PREF_HAPTICS, next.name).apply()
+    fun setHapticsMode(mode: com.example.media.HapticsMode) {
+        _hapticsMode.value = mode
+        cueController.hapticsMode = mode
+        sessionPrefs.edit().putString(PREF_HAPTICS, mode.name).apply()
     }
 
-    fun cycleEdgeRest() {
-        val next = EdgeRestOverride.nextChoice(_edgeRestSec.value)
-        _edgeRestSec.value = next
-        sessionPrefs.edit().putInt(PREF_EDGE_REST, next).apply()
+    fun setEdgeRest(sec: Int) {
+        val v = sec.takeIf { it in EdgeRestOverride.REST_CHOICES_SEC } ?: return
+        _edgeRestSec.value = v
+        sessionPrefs.edit().putInt(PREF_EDGE_REST, v).apply()
+    }
+
+    /**
+     * Moves a Sync to audio session to [positionMs] in the track. The pace jumps to the plan
+     * at that spot, and any Edge rest ends. While paused, the track starts there on resume.
+     */
+    fun seekAudio(positionMs: Long) {
+        if (!isAudioSyncActive()) return
+        val before = engine.currentState.phase
+        val st = engine.seekTimeline(positionMs)
+        edgeRestUntilActiveMs = 0L
+        if (before == SessionPhase.PAUSED || st.phase == SessionPhase.PAUSED) {
+            publish(st, force = true)
+            return
+        }
+        syncStateAndCues(st, activeHapticStyle)
+        syncedPlayer.playFrom(engine.timelinePositionMillis())
+    }
+
+    fun skipAudio(deltaMs: Long) {
+        if (!isAudioSyncActive()) return
+        seekAudio(engine.timelinePositionMillis() + deltaMs)
     }
 
     /** Ends an Edge-tap rest early so the audio's pace comes straight back. */
