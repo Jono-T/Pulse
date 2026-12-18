@@ -90,9 +90,13 @@ fun ActiveSessionScreen(
     isAudioSyncSession: Boolean = false,
     edgeRestSec: Int = com.example.engine.EdgeRestOverride.DEFAULT_REST_SEC,
     onToggleMetronome: (Boolean) -> Unit = {},
-    onCycleHaptics: () -> Unit = {},
-    onCycleEdgeRest: () -> Unit = {},
-    onEndEdgeRest: () -> Unit = {}
+    onEndEdgeRest: () -> Unit = {},
+    audioPositionSec: Long = 0L,
+    audioDurationMs: Long = 0L,
+    onSeekAudio: (Long) -> Unit = {},
+    onSkipAudio: (Long) -> Unit = {},
+    onSetEdgeRest: (Int) -> Unit = {},
+    onSetHapticsMode: (com.example.media.HapticsMode) -> Unit = {}
 ) {
     val view = LocalView.current
     val activity = LocalActivity.current
@@ -228,12 +232,20 @@ fun ActiveSessionScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = accentColor
                     )
+                    val soundLabel = when {
+                        headphonesConnected -> "Headphones"
+                        speakerOverride -> "Speaker"
+                        else -> "No sound (no headphones)"
+                    }
+                    val extras = buildList {
+                        if (metronomeEnabled && (headphonesConnected || speakerOverride)) add("Metronome")
+                        add("Haptics: ${hapticsMode.label.lowercase()}")
+                    }
                     Text(
-                        if (headphonesConnected) "Headphones active"
-                        else if (speakerOverride) "Speaker override (this session only)"
-                        else "Haptics only (no headphones)",
+                        (listOf(soundLabel) + extras).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
-                        color = fgColor.copy(alpha = 0.7f)
+                        color = fgColor.copy(alpha = 0.7f),
+                        maxLines = 1
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -266,14 +278,15 @@ fun ActiveSessionScreen(
             }
 
             if (audioTrackName != null && !isBlackout && state.phase != SessionPhase.COMPLETE) {
-                val elapsedMs = elapsedSec * 1000
-                val note = audioNotes.lastOrNull { it.first <= elapsedMs }?.second
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                        Text("♪ $audioTrackName", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        if (note != null) Text(note, style = MaterialTheme.typography.titleMedium, color = accentColor)
-                    }
-                }
+                AudioTrackCard(
+                    trackName = audioTrackName,
+                    notes = audioNotes,
+                    positionSec = audioPositionSec,
+                    durationMs = audioDurationMs,
+                    accentColor = accentColor,
+                    onSeek = onSeekAudio,
+                    onSkip = onSkipAudio
+                )
             }
 
             if (state.currentCardTitle != null && !isBlackout) {
@@ -326,6 +339,13 @@ fun ActiveSessionScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         IsolatedTimerDisplay(elapsedSec = elapsedSec, phaseRemSec = phaseRemSec, fgColor = fgColor)
+                        if (state.phase == SessionPhase.BUILD && state.currentBpm > 0 && !isBlackout) {
+                            Text(
+                                "${com.example.engine.SessionTicker.bpmBucket(state.currentBpm)} BPM",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = accentColor
+                            )
+                        }
                         if (state.phase == SessionPhase.BREATHE && !isBlackout) {
                             val cycle = (elapsedSec % 10L)
                             val breathCue = if (cycle < 4L) "Inhale (4s)" else "Exhale (6s)"
@@ -413,60 +433,196 @@ fun ActiveSessionScreen(
                     ) { Text("Back to the audio's pace now") }
                 }
 
+                var showOptions by remember { mutableStateOf(false) }
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text("Lost Control")
                     }
-                    FilterChip(
-                        selected = isLowLight,
-                        onClick = onToggleLowLight,
-                        label = { Text("Low-Light") }
+                    FilledTonalButton(
+                        onClick = { showOptions = true },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("session_options_button")
+                    ) { Text("Sound & feel") }
+                }
+                if (showOptions) {
+                    SessionOptionsSheet(
+                        onDismiss = { showOptions = false },
+                        isLowLight = isLowLight,
+                        audioCuesEnabled = audioCuesEnabled,
+                        metronomeEnabled = metronomeEnabled,
+                        hapticsMode = hapticsMode,
+                        headphonesConnected = headphonesConnected,
+                        speakerOverride = speakerOverride,
+                        ambientSound = ambientSound,
+                        isAudioSyncSession = isAudioSyncSession,
+                        edgeRestSec = edgeRestSec,
+                        onToggleLowLight = onToggleLowLight,
+                        onToggleAudioCues = onToggleAudioCues,
+                        onToggleMetronome = onToggleMetronome,
+                        onSetHapticsMode = onSetHapticsMode,
+                        onToggleSpeakerOverride = onToggleSpeakerOverride,
+                        onSetAmbient = onSetAmbient,
+                        onSetEdgeRest = onSetEdgeRest
                     )
-                    FilterChip(
-                        selected = audioCuesEnabled,
-                        onClick = { onToggleAudioCues(!audioCuesEnabled) },
-                        label = { Text("Voice Cues") }
-                    )
-                    FilterChip(
-                        selected = metronomeEnabled,
-                        onClick = { onToggleMetronome(!metronomeEnabled) },
-                        label = { Text("Metronome") }
-                    )
-                    FilterChip(
-                        selected = hapticsMode != com.example.media.HapticsMode.OFF,
-                        onClick = onCycleHaptics,
-                        label = { Text("Haptics: ${hapticsMode.label}") }
-                    )
-                    if (isAudioSyncSession) {
-                        FilterChip(
-                            selected = true,
-                            onClick = onCycleEdgeRest,
-                            label = { Text("Edge rest: ${edgeRestSec}s") }
-                        )
-                    }
-                    if (!headphonesConnected) {
-                        FilterChip(
-                            selected = speakerOverride,
-                            onClick = { onToggleSpeakerOverride(!speakerOverride) },
-                            label = { Text("Speaker Override") }
-                        )
-                    }
-                    AmbientSoundType.entries.forEach { amb ->
-                        FilterChip(
-                            selected = ambientSound == amb,
-                            onClick = { onSetAmbient(amb) },
-                            label = { Text(amb.label) }
-                        )
-                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AudioTrackCard(
+    trackName: String,
+    notes: List<Pair<Long, String>>,
+    positionSec: Long,
+    durationMs: Long,
+    accentColor: Color,
+    onSeek: (Long) -> Unit,
+    onSkip: (Long) -> Unit
+) {
+    val durationSec = (durationMs / 1000L).coerceAtLeast(1L)
+    // While dragging, the slider shows the finger's spot; the seek happens on release.
+    var dragSec by remember { mutableStateOf<Float?>(null) }
+    val shownSec = dragSec?.toLong() ?: positionSec.coerceIn(0L, durationSec)
+    val note = notes.lastOrNull { it.first <= shownSec * 1000L }?.second
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                "♪ $trackName",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            if (note != null) Text(note, style = MaterialTheme.typography.titleMedium, color = accentColor, maxLines = 2)
+            Slider(
+                value = shownSec.toFloat(),
+                onValueChange = { dragSec = it },
+                onValueChangeFinished = {
+                    dragSec?.let { onSeek((it * 1000f).toLong()) }
+                    dragSec = null
+                },
+                valueRange = 0f..durationSec.toFloat(),
+                modifier = Modifier.fillMaxWidth().testTag("audio_seek_slider")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(formatMmSs(shownSec), style = MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onSkip(-15_000L) }, modifier = Modifier.heightIn(min = 40.dp)) { Text("−15s") }
+                    TextButton(onClick = { onSkip(15_000L) }, modifier = Modifier.heightIn(min = 40.dp)) { Text("+15s") }
+                }
+                Text(formatMmSs(durationSec), style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun SessionOptionsSheet(
+    onDismiss: () -> Unit,
+    isLowLight: Boolean,
+    audioCuesEnabled: Boolean,
+    metronomeEnabled: Boolean,
+    hapticsMode: com.example.media.HapticsMode,
+    headphonesConnected: Boolean,
+    speakerOverride: Boolean,
+    ambientSound: AmbientSoundType,
+    isAudioSyncSession: Boolean,
+    edgeRestSec: Int,
+    onToggleLowLight: () -> Unit,
+    onToggleAudioCues: (Boolean) -> Unit,
+    onToggleMetronome: (Boolean) -> Unit,
+    onSetHapticsMode: (com.example.media.HapticsMode) -> Unit,
+    onToggleSpeakerOverride: (Boolean) -> Unit,
+    onSetAmbient: (AmbientSoundType) -> Unit,
+    onSetEdgeRest: (Int) -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Sound", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            if (!headphonesConnected) {
+                OptionSwitchRow("Play through speaker", "This session only", speakerOverride) { onToggleSpeakerOverride(it) }
+            }
+            OptionSwitchRow("Cue sounds", "A sound at each phase change and edge", audioCuesEnabled) { onToggleAudioCues(it) }
+            OptionSwitchRow("Metronome", "A click on every beat of the pace", metronomeEnabled) { onToggleMetronome(it) }
+            Text("Background", style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AmbientSoundType.entries.forEach { amb ->
+                    FilterChip(selected = ambientSound == amb, onClick = { onSetAmbient(amb) }, label = { Text(amb.label) })
+                }
+            }
+            if (!headphonesConnected && !speakerOverride) {
+                Text(
+                    "Sounds need headphones or the speaker switch.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+            Text("Haptics", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.media.HapticsMode.entries.forEach { m ->
+                    FilterChip(selected = hapticsMode == m, onClick = { onSetHapticsMode(m) }, label = { Text(m.label) })
+                }
+            }
+            Text(
+                when (hapticsMode) {
+                    com.example.media.HapticsMode.ALL -> "Ticks on every beat, plus a buzz at each phase change and edge."
+                    com.example.media.HapticsMode.CUES_ONLY -> "No beat ticks. Still buzzes at phase changes and edges."
+                    com.example.media.HapticsMode.OFF -> "No vibration at all."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (isAudioSyncSession) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                Text("Edge rest", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "Tapping Edge pauses the pace this long, then it follows the audio again.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.example.engine.EdgeRestOverride.REST_CHOICES_SEC.forEach { sec ->
+                        FilterChip(selected = edgeRestSec == sec, onClick = { onSetEdgeRest(sec) }, label = { Text("${sec}s") })
+                    }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+            Text("Screen", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            OptionSwitchRow("Low-light colours", "Dimmer, warmer screen", isLowLight) { onToggleLowLight() }
+        }
+    }
+}
+
+@Composable
+private fun OptionSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
