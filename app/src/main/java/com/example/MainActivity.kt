@@ -257,6 +257,7 @@ private fun PulseUnlockedApp(
     val compareEvents by edgeVm.compareEvents.collectAsStateWithLifecycle()
     val audioSync by edgeVm.audioSync.collectAsStateWithLifecycle()
     val aiSettings by edgeVm.aiSettings.collectAsStateWithLifecycle()
+    val savedAnalyses by edgeVm.savedAnalyses.collectAsStateWithLifecycle()
     val audioSyncTrack by edgeVm.audioSyncTrackName.collectAsStateWithLifecycle()
     val audioSyncNotes by edgeVm.audioSyncNotes.collectAsStateWithLifecycle()
 
@@ -289,6 +290,7 @@ private fun PulseUnlockedApp(
     // Gemini settings are decrypted only while unlocked, and cleared on lock; reload on demand.
     LaunchedEffect(currentTab) {
         if (currentTab == PulseTab.EDGE || currentTab == PulseTab.SETTINGS) edgeVm.refreshAiSettings()
+        if (currentTab == PulseTab.SETTINGS) edgeVm.refreshSavedAnalyses()
     }
 
     LaunchedEffect(vaultMsg) {
@@ -484,7 +486,8 @@ private fun PulseUnlockedApp(
                             onlineAiOn = aiSettings.enabled,
                             onPickAudio = { uri, name -> edgeVm.analyzeAudioTrack(uri, name) },
                             onClearAudio = { edgeVm.clearAudioTrack() },
-                            onStartAudioSync = { odds, hidden -> edgeVm.startAudioSyncSession(odds, hidden, settings) }
+                            onStartAudioSync = { odds, hidden -> edgeVm.startAudioSyncSession(odds, hidden, settings) },
+                            onRedoAudio = { edgeVm.redoAudioAnalysis() }
                         )
                         PulseTab.INSIGHTS -> InsightsScreen(
                             dailyRollups = dailyRollups,
@@ -514,7 +517,10 @@ private fun PulseUnlockedApp(
                                 onImportArchive = { uri, pw -> vaultVm.importArchive(uri, pw.toCharArray()) },
                                 onLockNow = { vaultVm.lockVaultNow() },
                                 aiSettings = aiSettings,
-                                onSaveAiSettings = { edgeVm.saveAiSettings(it) }
+                                onSaveAiSettings = { edgeVm.saveAiSettings(it) },
+                                savedAnalyses = savedAnalyses,
+                                onDeleteSavedAnalysis = { edgeVm.deleteSavedAnalysis(it) },
+                                onClearSavedAnalyses = { edgeVm.clearSavedAnalyses() }
                             )
                         }
                     }

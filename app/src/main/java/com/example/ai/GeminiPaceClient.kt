@@ -20,7 +20,8 @@ import kotlinx.serialization.json.putJsonObject
 /**
  * Asks Gemini to read a timestamped transcript and lay out a pace timeline that follows the
  * scene and what the speaker is asking for. Only the transcript text and the coarse voice
- * reading are sent; never audio, file names or anything from the vault.
+ * reading are sent; never file names or anything from the vault. (Audio is sent only by
+ * [GeminiTranscriber], and only when the user's transcription setting allows it.)
  */
 class GeminiPaceClient {
 
@@ -34,22 +35,13 @@ class GeminiPaceClient {
 
     suspend fun planPace(settings: AiSettings, transcriptPrompt: String, durationMillis: Long): Result {
         if (!settings.isUsable) return Result.Failed("Online analysis is off.")
-        val model = settings.model.trim().removePrefix("models/")
-        if (!model.matches(Regex("[A-Za-z0-9._-]{1,80}"))) return Result.Failed("That model name isn't valid.")
+        val model = validModel(settings) ?: return Result.Failed("That model name isn't valid.")
         val url = "https://${NetworkGate.ALLOWED_HOST}/v1beta/models/$model:generateContent"
         val body = requestBody(transcriptPrompt)
         val response = try {
             NetworkGate.postJson(url, mapOf("x-goog-api-key" to settings.apiKey.trim()), body)
         } catch (e: NetworkGate.HttpError) {
-            return Result.Failed(
-                when (e.code) {
-                    400 -> "Gemini rejected the request (check the model name)."
-                    401, 403 -> "Gemini refused the API key."
-                    404 -> "Gemini doesn't know the model \"$model\"."
-                    429 -> "Gemini's rate limit was hit. Try again in a minute."
-                    else -> "Gemini returned HTTP ${e.code}."
-                }
-            )
+            return Result.Failed(httpErrorMessage(e.code, model))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -95,20 +87,34 @@ class GeminiPaceClient {
                 put("temperature", 0.2)
                 put("responseJsonSchema", RESPONSE_SCHEMA)
             }
-            putJsonArray("safetySettings") {
-                listOf(
-                    "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
-                    "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"
-                ).forEach { cat ->
-                    add(buildJsonObject { put("category", cat); put("threshold", "BLOCK_NONE") })
-                }
-            }
+            put("safetySettings", safetyOff())
         }
         return obj.toString()
     }
 
     companion object {
-        private val SYSTEM_PROMPT = """
+        internal fun validModel(settings: AiSettings): String? =
+            settings.model.trim().removePrefix("models/").takeIf { it.matches(Regex("[A-Za-z0-9._-]{1,80}")) }
+
+        internal fun httpErrorMessage(code: Int, model: String): String = when (code) {
+            400 -> "Gemini rejected the request (check the model name)."
+            401, 403 -> "Gemini refused the API key."
+            404 -> "Gemini doesn't know the model \"$model\"."
+            413 -> "The audio was too large for Gemini."
+            429 -> "Gemini's rate limit was hit. Try again in a minute."
+            else -> "Gemini returned HTTP $code."
+        }
+
+        internal fun safetyOff() = buildJsonArray {
+            listOf(
+                "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
+                "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"
+            ).forEach { cat ->
+                add(buildJsonObject { put("category", cat); put("threshold", "BLOCK_NONE") })
+            }
+        }
+
+        internal val SYSTEM_PROMPT = """
             You plan the pace for a private stamina and arousal-control training app for consenting adults.
             You get a timestamped transcript of a spoken audio track the user chose, plus how intense the
             speaker's delivery sounds in each part. Lay out a pace timeline covering the whole track.
