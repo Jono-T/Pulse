@@ -301,6 +301,7 @@ private fun PulseUnlockedApp(
     val audioCuesEnabled by edgeVm.audioCuesEnabled.collectAsStateWithLifecycle()
     val metronomeEnabled by edgeVm.metronomeEnabled.collectAsStateWithLifecycle()
     val hapticsMode by edgeVm.hapticsMode.collectAsStateWithLifecycle()
+    val arousalPace by edgeVm.arousalPace.collectAsStateWithLifecycle()
     val edgeRestSec by edgeVm.edgeRestSec.collectAsStateWithLifecycle()
     val isAudioSyncSession by edgeVm.isAudioSyncSession.collectAsStateWithLifecycle()
     val audioPositionSec by edgeVm.audioPositionSec.collectAsStateWithLifecycle()
@@ -401,7 +402,9 @@ private fun PulseUnlockedApp(
             onSeekAudio = edgeVm::seekAudio,
             onSkipAudio = edgeVm::skipAudio,
             onSetEdgeRest = edgeVm::setEdgeRest,
-            onSetHapticsMode = edgeVm::setHapticsMode
+            onSetHapticsMode = edgeVm::setHapticsMode,
+            arousalPace = arousalPace,
+            onSetArousalPace = edgeVm::setArousalPace
         )
         return
     }

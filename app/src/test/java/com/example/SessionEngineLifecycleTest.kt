@@ -155,8 +155,9 @@ class SessionEngineLifecycleTest {
         restoredClock.advance(10 * 60)
         val done = restored.advanceTime()
         assertEquals(SessionPhase.COMPLETE, done.phase)
-        // 2 rounds of 135s each; the locked roll (20 < 40) survives the restore.
-        assertEquals(270, done.summary!!.totalDurationSec)
+        // Round 1 is 75+15+45s; round 2 builds 25% longer and holds 50% longer (94+23+45s).
+        // The locked roll (20 < 40) survives the restore.
+        assertEquals(297, done.summary!!.totalDurationSec)
         assertEquals(FinishOutcome.ALLOWED, done.finishOutcome)
     }
 

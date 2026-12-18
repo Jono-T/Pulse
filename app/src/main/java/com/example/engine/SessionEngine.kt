@@ -2,6 +2,7 @@ package com.example.engine
 
 import kotlinx.serialization.Serializable
 import java.util.UUID
+import kotlin.math.roundToInt
 
 @Serializable
 data class FlattenedStep(
@@ -71,6 +72,12 @@ class SessionEngine(
     private var deck: ChallengeDeck? = null
     private var lockedFinishRoll: Int? = null
 
+    /**
+     * When on, the pace in build phases eases off as your reported arousal climbs (and more if
+     * it's climbing fast), and picks up a little when you're low. Sync to audio is never changed.
+     */
+    var arousalResponsive: Boolean = true
+
     val currentState: SessionLiveState get() = state
 
     fun drainPendingEvents(): List<LoggedEdgeEvent> {
@@ -128,23 +135,21 @@ class SessionEngine(
         enablePacedBreathingDefault: Boolean = false,
         enableBreakNudges: Boolean = true
     ): SessionLiveState {
-        val buildSec = if (coach != null && coach.sampleCount >= 2) {
-            coach.suggestedBuildSec
-        } else {
-            preset.buildSec
-        }
+        val buildSec = GuidedPlan.blendedBuildSec(preset, coach)
         val list = mutableListOf<FlattenedStep>()
-        repeat(rounds.coerceAtLeast(1)) {
-            list += FlattenedStep(SessionPhase.BUILD, buildSec * 1000L, tempo, preset.baseBpm, preset.maxBpm, HapticStyle.STANDARD)
+        val total = rounds.coerceAtLeast(1)
+        repeat(total) { round ->
+            val r = GuidedPlan.round(preset, buildSec, round, total)
+            list += FlattenedStep(SessionPhase.BUILD, r.buildSec * 1000L, tempo, r.baseBpm, r.maxBpm, HapticStyle.STANDARD)
             val holdPhase = if (protocol == ProtocolType.PELVIC_FLOOR) SessionPhase.KEGEL else SessionPhase.HOLD
-            list += FlattenedStep(holdPhase, preset.holdSec * 1000L, TempoPattern.CONSTANT, preset.baseBpm, preset.baseBpm, HapticStyle.STRONG)
+            list += FlattenedStep(holdPhase, r.holdSec * 1000L, TempoPattern.CONSTANT, preset.baseBpm, preset.baseBpm, HapticStyle.STRONG)
             val restPhase = when (protocol) {
                 ProtocolType.SQUEEZE -> SessionPhase.SQUEEZE
                 ProtocolType.PACED_BREATHING -> SessionPhase.BREATHE
                 null -> if (enablePacedBreathingDefault) SessionPhase.BREATHE else SessionPhase.REST
                 else -> SessionPhase.REST
             }
-            val restSec = if (protocol == ProtocolType.SQUEEZE) maxOf(preset.restSec, 20) else preset.restSec
+            val restSec = if (protocol == ProtocolType.SQUEEZE) maxOf(r.restSec, 20) else r.restSec
             list += FlattenedStep(restPhase, restSec * 1000L, TempoPattern.CONSTANT, preset.baseBpm, preset.baseBpm, HapticStyle.SUBTLE)
         }
         return startSessionInternal(
@@ -175,8 +180,12 @@ class SessionEngine(
         coach: CoachSnapshot? = null,
         enableBreakNudges: Boolean = true
     ): SessionLiveState {
-        val list = List(6) {
-            FlattenedStep(SessionPhase.BUILD, 60_000L, TempoPattern.WAVE, 65, 100, HapticStyle.STANDARD)
+        // Each card gets its own build, climbing a little card by card, with a short breather between.
+        val list = buildList {
+            repeat(DECK_ROUNDS) { i ->
+                add(FlattenedStep(SessionPhase.BUILD, 60_000L, TempoPattern.WAVE, 62 + i * 2, 95 + i * 4, HapticStyle.STANDARD))
+                if (i < DECK_ROUNDS - 1) add(FlattenedStep(SessionPhase.REST, 15_000L, TempoPattern.CONSTANT, 55, 55, HapticStyle.SUBTLE))
+            }
         }
         val res = startSessionInternal(
             mode = SessionMode.DECK,
@@ -289,8 +298,8 @@ class SessionEngine(
         val firstStep = steps.firstOrNull()
         val startPhase = firstStep?.phase ?: SessionPhase.BUILD
         val startDur = firstStep?.durationMillis ?: 0L
-        targetBuildSec = ((firstStep?.durationMillis ?: 90_000L) / 1000L).toInt()
-        approachCueMillis = coach?.let { (it.medianTimeToEdgeSec * 0.85 * 1000L).toLong() }
+        targetBuildSec = if (firstStep == null) (coach?.suggestedBuildSec ?: 90) else (firstStep.durationMillis / 1000L).toInt()
+        approachCueMillis = approachCueFor(coach)
 
         state = SessionLiveState(
             sessionId = UUID.randomUUID().toString(),
@@ -301,7 +310,7 @@ class SessionEngine(
             phase = startPhase,
             phaseDurationMillis = startDur,
             phaseRemainingMillis = startDur,
-            currentBpm = firstStep?.baseBpm ?: 70,
+            currentBpm = firstStep?.baseBpm ?: if (mode == SessionMode.FREE) TempoCalculator.FREE_START_BPM else 70,
             finishOddsPercent = finishOdds,
             oddsHidden = oddsHidden
         )
@@ -381,21 +390,52 @@ class SessionEngine(
             (cue != null && state.phase == SessionPhase.BUILD && phaseElapsedInStepMillis >= cue)
 
         var rem = state.phaseRemainingMillis
-        var bpm = state.currentBpm
         if (steps.isNotEmpty() && state.phaseDurationMillis > 0L) {
             rem = (rem - slice).coerceAtLeast(0L)
-            val progress = 1f - (rem.toFloat() / state.phaseDurationMillis.toFloat())
-            steps.getOrNull(stepIndex)?.let {
-                bpm = TempoCalculator.computeBpm(it.tempoPattern, progress, it.baseBpm, it.maxBpm, stepIndex)
-            }
         }
         state = state.copy(
             totalActiveMillis = newActive,
             phaseRemainingMillis = rem,
-            currentBpm = bpm,
             approachWarningTriggered = approach,
             breakNudgeMessage = breakMsg
         )
+        state = state.copy(currentBpm = paceNow())
+    }
+
+    /** The pace right now: the step's tempo pattern (or Free Session's curve), shaped by arousal. */
+    private fun paceNow(): Int {
+        val raw = when {
+            steps.isNotEmpty() && state.phaseDurationMillis > 0L -> {
+                val st = steps.getOrNull(stepIndex) ?: return state.currentBpm
+                val progress = 1f - (state.phaseRemainingMillis.toFloat() / state.phaseDurationMillis.toFloat())
+                TempoCalculator.computeBpm(st.tempoPattern, progress, st.baseBpm, st.maxBpm, stepIndex, state.phaseDurationMillis)
+            }
+            steps.isEmpty() && state.mode == SessionMode.FREE ->
+                TempoCalculator.freeSessionBpm(phaseElapsedInStepMillis, targetBuildSec)
+            else -> state.currentBpm
+        }
+        return shapeForArousal(raw)
+    }
+
+    private fun shapeForArousal(raw: Int): Int {
+        if (!arousalResponsive || raw <= 0 || state.mode == SessionMode.AUDIO_SYNC || state.phase != SessionPhase.BUILD) return raw
+        val f = TempoCalculator.arousalFactor(
+            state.currentArousal,
+            TempoCalculator.isRisingFast(state.arousalTrace, state.totalActiveMillis)
+        )
+        return (raw * f).roundToInt().coerceIn(40, 160)
+    }
+
+    /**
+     * When to warn that you're nearing your usual edge: a little before your typical time, and
+     * earlier when your times vary a lot. Never in the first 20 seconds of a build.
+     */
+    private fun approachCueFor(coach: CoachSnapshot?): Long? {
+        if (coach == null || coach.sampleCount < 2) return null
+        val median = coach.medianTimeToEdgeSec * 1000L
+        val byRatio = (median * 0.85).toLong()
+        val bySpread = median - coach.spreadTimeToEdgeSec * 500L
+        return minOf(byRatio, bySpread).coerceAtLeast(20_000L)
     }
 
     /** Handles a step reaching zero. Returns true if the next timed step started. */
@@ -425,8 +465,11 @@ class SessionEngine(
                 phaseDurationMillis = next.durationMillis,
                 phaseRemainingMillis = next.durationMillis,
                 tempoPattern = next.tempoPattern,
-                currentBpm = next.baseBpm
+                currentBpm = next.baseBpm,
+                // Each new build can warn again as you near your usual edge.
+                approachWarningTriggered = if (next.phase == SessionPhase.BUILD) false else state.approachWarningTriggered
             )
+            state = state.copy(currentBpm = paceNow())
             if (state.mode == SessionMode.DECK && next.phase == SessionPhase.BUILD) {
                 drawNextCard()
             }
@@ -462,27 +505,33 @@ class SessionEngine(
         )
         // Start-Stop / Squeeze automatically pauses when edge is reached
         if (state.protocolType == ProtocolType.START_STOP || state.protocolType == ProtocolType.SQUEEZE) {
-            val restSec = if (state.protocolType == ProtocolType.SQUEEZE) 20 else 30
-            if (steps.isNotEmpty()) {
-                val restIdx = (stepIndex until steps.size).firstOrNull {
-                    steps[it].phase == SessionPhase.REST ||
-                        steps[it].phase == SessionPhase.SQUEEZE ||
-                        steps[it].phase == SessionPhase.BREATHE
-                }
-                if (restIdx != null) {
-                    stepIndex = restIdx
-                }
-            }
-            val restPhase = if (state.protocolType == ProtocolType.SQUEEZE) SessionPhase.SQUEEZE else SessionPhase.REST
-            markRecoveryStartedIfNeeded(clock.elapsedRealtime())
-            state = state.copy(
-                phase = restPhase,
-                phaseDurationMillis = restSec * 1000L,
-                phaseRemainingMillis = restSec * 1000L
-            )
-            recordEvent("PHASE_CHANGE", payload = state.phase.name)
+            enterProtocolRest()
+        } else if (state.phase == SessionPhase.BUILD) {
+            state = state.copy(currentBpm = paceNow())
         }
         return state
+    }
+
+    /** Start–Stop / Squeeze: jump straight to this round's rest (or squeeze) phase. */
+    private fun enterProtocolRest() {
+        val restIdx = if (steps.isEmpty()) null else (stepIndex until steps.size).firstOrNull {
+            steps[it].phase == SessionPhase.REST ||
+                steps[it].phase == SessionPhase.SQUEEZE ||
+                steps[it].phase == SessionPhase.BREATHE
+        }
+        if (restIdx != null) stepIndex = restIdx
+        // Use the plan's own rest length (your difficulty), with a floor long enough to come down.
+        val minMs = if (state.protocolType == ProtocolType.SQUEEZE) 20_000L else 25_000L
+        val restMs = (restIdx?.let { steps[it].durationMillis } ?: 30_000L).coerceAtLeast(minMs)
+        val restPhase = if (state.protocolType == ProtocolType.SQUEEZE) SessionPhase.SQUEEZE else SessionPhase.REST
+        markRecoveryStartedIfNeeded(clock.elapsedRealtime())
+        state = state.copy(
+            phase = restPhase,
+            phaseDurationMillis = restMs,
+            phaseRemainingMillis = restMs,
+            approachWarningTriggered = false
+        )
+        recordEvent("PHASE_CHANGE", payload = state.phase.name)
     }
 
     /**
@@ -525,7 +574,7 @@ class SessionEngine(
         val step = steps[idx]
         val rem = (start + step.durationMillis - target).coerceIn(1L, step.durationMillis.coerceAtLeast(1L))
         val progress = if (step.durationMillis > 0L) 1f - rem.toFloat() / step.durationMillis.toFloat() else 0f
-        val bpm = TempoCalculator.computeBpm(step.tempoPattern, progress, step.baseBpm, step.maxBpm, idx)
+        val bpm = TempoCalculator.computeBpm(step.tempoPattern, progress, step.baseBpm, step.maxBpm, idx, step.durationMillis)
         val changedStep = idx != stepIndex
         stepIndex = idx
         phaseElapsedInStepMillis = 0L
@@ -618,6 +667,15 @@ class SessionEngine(
             currentArousal = clamped,
             arousalTrace = trace
         )
+        // Start–Stop / Squeeze: reaching about 7/10 while building means stop now, not when the timer ends.
+        if ((state.protocolType == ProtocolType.START_STOP || state.protocolType == ProtocolType.SQUEEZE) &&
+            state.phase == SessionPhase.BUILD && clamped >= START_STOP_PEAK
+        ) {
+            phaseElapsedInStepMillis = 0L
+            enterProtocolRest()
+            return state
+        }
+        if (state.phase == SessionPhase.BUILD) state = state.copy(currentBpm = paceNow())
         return state
     }
 
@@ -723,7 +781,7 @@ class SessionEngine(
         phaseElapsedInStepMillis = 0L
         lockedFinishRoll = cp.lockedFinishRoll
         deck = if (cp.deckCards.isEmpty()) null else ChallengeDeck(cp.deckCards, random, cp.deckRemaining)
-        approachCueMillis = coach?.let { (it.medianTimeToEdgeSec * 0.85 * 1000L).toLong() }
+        approachCueMillis = approachCueFor(coach)
         targetBuildSec = ((steps.firstOrNull { it.phase == SessionPhase.BUILD }?.durationMillis ?: 90_000L) / 1000L).toInt()
         breakNudgesEnabled = cp.breakNudgesEnabled
         maxSessionMillis = cp.maxSessionMillis.coerceIn(MIN_SESSION_CAP_MS, MAX_SESSION_CAP_MS)
@@ -803,6 +861,9 @@ class SessionEngine(
         const val MIN_SESSION_CAP_MS = 5L * 60L * 1000L
         const val MAX_SESSION_CAP_MS = 180L * 60L * 1000L
         const val AROUSAL_GATE_LEVEL = 3
+        const val DECK_ROUNDS = 6
+        /** Start–Stop / Squeeze: reported arousal that ends a build early. */
+        const val START_STOP_PEAK = 7
         const val MIN_WAKE_MS = 50L
     }
 }
