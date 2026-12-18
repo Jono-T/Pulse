@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <!-- IDE source/javadoc downloads are not part of the build output. -->
+         <trust file=".*-javadoc[.]jar" regex="true"/>
+         <trust file=".*-sources[.]jar" regex="true"/>
+         <!-- aapt2 is resolved with an OS-specific classifier (linux/osx/windows); checksums
+              generated on one OS can't cover the others. -->
+         <trust group="com.android.tools.build" name="aapt2"/>
+      </trusted-artifacts>
+   </configuration>
+</verification-metadata>

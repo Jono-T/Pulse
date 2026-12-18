@@ -1,12 +1,8 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.google.devtools.ksp)
-  alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
 }
 
 android {
@@ -57,6 +53,12 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
     }
+    // Release-equivalent (R8, non-debuggable) build used only to generate the Baseline Profile.
+    create("benchmark") {
+      initWith(getByName("release"))
+      signingConfig = signingConfigs.getByName("debugConfig")
+      matchingFallbacks += listOf("release")
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -64,7 +66,7 @@ android {
   }
   buildFeatures {
     compose = true
-    buildConfig = true
+    buildConfig = false
   }
   testOptions {
     unitTests {
@@ -87,131 +89,127 @@ android {
   }
 }
 
-// Configure the Secrets Gradle Plugin to use .env and .env.example files
-// to match the convention used in Web projects.
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-}
-
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
-
-// Some unused dependencies are commented out below instead of being removed.
-// This makes it easy to add them back in the future if needed.
+// Lean dependency set: no network stacks (Retrofit/OkHttp/Firebase/Play Services), no
+// material-icons-extended, no Moshi. kotlinx.serialization handles JSON. argon2kt is used only
+// for portable .pulsevault/.pulseroutine exports and the Partner Challenge PIN, never for unlock.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  // implementation(platform(libs.firebase.bom))
-  // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.camera.camera2)
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
-  // implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
-  implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
-  implementation(libs.androidx.lifecycle.viewmodel.compose)
-  implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.paging)
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.paging.runtime)
   implementation(libs.androidx.paging.compose)
   implementation(libs.sqlcipher.android)
-  implementation(libs.androidx.sqlite.ktx)
   implementation(libs.androidx.biometric)
   implementation(libs.androidx.fragment.ktx)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.argon2kt)
   implementation(libs.androidx.profileinstaller)
-  // implementation(libs.coil.compose)
-  // implementation(libs.converter.moshi)
-  // implementation(libs.firebase.ai)
-  // Uncomment to use Firestore:
-  // implementation(libs.firebase.firestore)
-
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
-  // Sign-In via Credential Manager:
-  // implementation(libs.firebase.auth)
-  // implementation(libs.androidx.credentials)
-  // implementation(libs.androidx.credentials.play.services)
-  // implementation(libs.googleid)
-  // implementation(libs.firebase.appcheck.recaptcha)
-  // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  // implementation(libs.logging.interceptor)
-  // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
-  // implementation(libs.play.services.location)
-  // implementation(libs.retrofit)
-  testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
-  androidTestImplementation(platform(libs.androidx.compose.bom))
-  androidTestImplementation(libs.androidx.compose.ui.test.junit4)
-  androidTestImplementation(libs.androidx.espresso.core)
   androidTestImplementation(libs.androidx.junit)
   androidTestImplementation(libs.androidx.runner)
-  debugImplementation(libs.androidx.compose.ui.test.manifest)
-  debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
-  // "ksp"(libs.moshi.kotlin.codegen)
 }
 
+/**
+ * Fails the build if the merged manifest gains a network/Bluetooth/location/health/storage
+ * permission or exports a component that isn't on the allow-list (e.g. from a transitive library).
+ */
 abstract class VerifyMergedManifestSecurityTask : DefaultTask() {
   @get:InputFile
+  @get:PathSensitive(PathSensitivity.NONE)
   abstract val manifestFile: RegularFileProperty
 
   @get:Input
-  abstract val debugVariant: Property<Boolean>
+  abstract val variantName: Property<String>
+
+  @get:Input
+  abstract val allowedExported: SetProperty<String>
+
+  @get:OutputFile
+  abstract val reportFile: RegularFileProperty
 
   @TaskAction
   fun verify() {
     val file = manifestFile.get().asFile
     val text = file.readText()
-    val forbidden = listOf(
+    val failures = mutableListOf<String>()
+
+    val permissionPattern = Regex("""<uses-permission(?:-sdk-23)?\s[^>]*android:name="([^"]+)"""")
+    val requested = permissionPattern.findAll(text).map { it.groupValues[1] }.toSortedSet()
+    val forbiddenPrefixes = listOf(
       "android.permission.INTERNET",
       "android.permission.ACCESS_NETWORK_STATE",
+      "android.permission.ACCESS_WIFI_STATE",
+      "android.permission.CHANGE_NETWORK_STATE",
+      "android.permission.NEARBY_WIFI_DEVICES",
       "android.permission.BLUETOOTH",
+      "android.permission.ACCESS_FINE_LOCATION",
+      "android.permission.ACCESS_COARSE_LOCATION",
+      "android.permission.ACCESS_BACKGROUND_LOCATION",
+      "android.permission.health.",
+      "android.permission.BODY_SENSORS",
+      "android.permission.ACTIVITY_RECOGNITION",
       "android.permission.READ_EXTERNAL_STORAGE",
-      "android.permission.READ_MEDIA_IMAGES",
-      "android.permission.health."
+      "android.permission.WRITE_EXTERNAL_STORAGE",
+      "android.permission.READ_MEDIA_",
+      "android.permission.RECORD_AUDIO",
+      "android.permission.FOREGROUND_SERVICE",
+      "android.permission.POST_NOTIFICATIONS",
+      "com.google.android.c2dm.permission.RECEIVE",
+      "com.google.android.gms.permission.AD_ID"
     )
-    for (perm in forbidden) {
-      if (text.contains(perm)) {
-        throw GradleException("Security audit failed: forbidden permission '$perm' found in merged manifest $file")
-      }
-    }
-    val exportedPattern = Regex("""<(activity|activity-alias|service|receiver|provider)[^>]*android:exported="true"[^>]*>""")
-    val allowedNames = buildSet {
-      add("com.example.MainActivity")
-      add("com.example.AliasPulse")
-      add("com.example.AliasLedger")
-      add("com.example.AliasNotes")
-      add("androidx.profileinstaller.ProfileInstallReceiver")
-      if (debugVariant.get()) {
-        add("androidx.compose.ui.tooling.PreviewActivity")
-        add("androidx.activity.ComponentActivity")
-      }
-    }
-    exportedPattern.findAll(text).forEach { match ->
+    requested.filter { perm -> forbiddenPrefixes.any { perm.startsWith(it) } }
+      .forEach { failures += "forbidden permission '$it'" }
+
+    val componentPattern = Regex("""<(activity|activity-alias|service|receiver|provider)\s[^>]*>""")
+    val namePattern = Regex("""android:name="([^"]+)"""")
+    componentPattern.findAll(text).forEach { match ->
       val tag = match.value
-      val nameMatch = Regex("""android:name="([^"]+)"""").find(tag)?.groupValues?.get(1) ?: ""
-      if (nameMatch !in allowedNames) {
-        throw GradleException("Security audit failed: unexpected exported component '$nameMatch' in merged manifest")
+      if (!tag.contains("""android:exported="true"""")) return@forEach
+      val name = namePattern.find(tag)?.groupValues?.get(1).orEmpty()
+      if (name !in allowedExported.get()) failures += "unexpected exported component '$name'"
+    }
+
+    if (!variantName.get().startsWith("debug")) {
+      if (text.contains("""android:debuggable="true"""")) failures += "android:debuggable=true outside debug"
+      if (text.contains("""android:allowBackup="true"""")) failures += "android:allowBackup=true"
+    }
+
+    val report = reportFile.get().asFile
+    report.parentFile.mkdirs()
+    report.writeText(
+      buildString {
+        appendLine("variant=${variantName.get()}")
+        appendLine("permissions=${requested.joinToString(",")}")
+        appendLine("result=${if (failures.isEmpty()) "PASS" else "FAIL"}")
+        failures.forEach { appendLine("failure=$it") }
       }
+    )
+    if (failures.isNotEmpty()) {
+      throw GradleException(
+        "Merged-manifest security audit failed for ${variantName.get()} ($file):\n - " +
+          failures.joinToString("\n - ")
+      )
     }
   }
 }
@@ -220,11 +218,22 @@ androidComponents {
   onVariants { variant ->
     val capName = variant.name.replaceFirstChar { it.uppercase() }
     val verifyTask = tasks.register<VerifyMergedManifestSecurityTask>("verify${capName}ManifestSecurity") {
+      group = "verification"
+      description = "Audits the ${variant.name} merged manifest for forbidden permissions and exports."
       manifestFile.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST))
-      debugVariant.set(variant.name == "debug")
+      variantName.set(variant.name)
+      allowedExported.set(
+        buildSet {
+          add("com.example.MainActivity")
+          add("com.example.AliasPulse")
+          add("com.example.AliasLedger")
+          add("com.example.AliasNotes")
+          add("androidx.profileinstaller.ProfileInstallReceiver")
+        }
+      )
+      reportFile.set(layout.buildDirectory.file("reports/manifest-audit/${variant.name}.txt"))
     }
-    afterEvaluate {
-      tasks.findByName("process${capName}MainManifest")?.finalizedBy(verifyTask)
-    }
+    tasks.matching { it.name == "assemble$capName" || it.name == "bundle$capName" || it.name == "check" }
+      .configureEach { dependsOn(verifyTask) }
   }
 }
