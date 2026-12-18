@@ -34,13 +34,13 @@ class SecurityStatusTest {
     @Test
     fun forbiddenPermissionsAreNamed() {
         val perms = good.requestedPermissions + listOf(
-            "android.permission.ACCESS_NETWORK_STATE", "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.INTERNET", "android.permission.BLUETOOTH_CONNECT",
             "android.permission.ACCESS_FINE_LOCATION", "android.permission.health.READ_HEART_RATE"
         )
         assertEquals(
             listOf(
-                "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_NETWORK_STATE",
-                "android.permission.BLUETOOTH_CONNECT", "android.permission.health.READ_HEART_RATE"
+                "android.permission.ACCESS_FINE_LOCATION", "android.permission.BLUETOOTH_CONNECT",
+                "android.permission.INTERNET", "android.permission.health.READ_HEART_RATE"
             ),
             SecurityStatus.forbiddenPermissions(perms)
         )
@@ -62,15 +62,5 @@ class SecurityStatusTest {
         assertEquals(CheckLevel.FAIL, worst(good.copy(hasRecoveryKey = false)))
         assertEquals(CheckLevel.FAIL, worst(good.copy(overlayProtection = false)))
         assertEquals(CheckLevel.FAIL, worst(good.copy(allowBackupDisabled = false)))
-    }
-
-    @Test
-    fun internetIsOnlyForOptInGemini() {
-        val withNet = good.copy(requestedPermissions = good.requestedPermissions + "android.permission.INTERNET")
-        assertTrue(SecurityStatus.forbiddenPermissions(withNet.requestedPermissions).isEmpty())
-        val off = SecurityStatus.evaluate(withNet)
-        assertTrue(off.none { it.level == CheckLevel.FAIL || it.level == CheckLevel.WARN })
-        val on = SecurityStatus.evaluate(withNet.copy(onlineAiEnabled = true))
-        assertTrue(on.any { it.title.startsWith("Online pacing") && it.level == CheckLevel.INFO })
     }
 }

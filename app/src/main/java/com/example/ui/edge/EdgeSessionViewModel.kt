@@ -65,14 +65,8 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     // ---- Sync to audio ----
     private val audioDecoder = com.example.media.AudioTrackDecoder(app)
-    private val transcriber = com.example.media.OnDeviceTranscriber(app)
-    private val geminiClient = com.example.ai.GeminiPaceClient()
-    private val geminiTranscriber = com.example.ai.GeminiTranscriber()
-    private val backupClient = com.example.ai.BackupAiClient()
-    private val deepgram = com.example.ai.DeepgramTranscriber()
     private val analysisCache = com.example.security.AudioAnalysisCache(app, app.keySession)
     private var audioSyncTrackDisplayName: String? = null
-    val aiSettingsStore = com.example.security.AiSettingsStore(app, app.keySession)
     private val syncedPlayer = com.example.media.SyncedAudioPlayer(app)
     private var audioSyncJob: kotlinx.coroutines.Job? = null
     private var audioSyncUri: android.net.Uri? = null
@@ -88,27 +82,10 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private val _audioSyncTrackName = MutableStateFlow<String?>(null)
     val audioSyncTrackName: StateFlow<String?> = _audioSyncTrackName.asStateFlow()
 
-    private val _aiSettings = MutableStateFlow(com.example.security.AiSettings())
-    val aiSettings: StateFlow<com.example.security.AiSettings> = _aiSettings.asStateFlow()
-
-    fun refreshAiSettings() {
-        viewModelScope.launch { _aiSettings.value = runCatching { aiSettingsStore.load() }.getOrDefault(com.example.security.AiSettings()) }
-    }
-
-    fun saveAiSettings(settings: com.example.security.AiSettings) {
-        viewModelScope.launch {
-            runCatching { aiSettingsStore.save(settings) }
-                .onSuccess { _aiSettings.value = settings; _edgeActionMessage.value = "Gemini settings saved." }
-                .onFailure { _edgeActionMessage.value = "Couldn't save the Gemini settings." }
-        }
-    }
-
     /**
-     * Decodes and analyses the picked track: voice tone on the phone, then a transcript (from a
-     * saved analysis, the phone, or Gemini, depending on the settings), then (only if the user
-     * turned it on) Gemini reads the transcript for context. Each step falls back to the one
-     * before if it isn't available. Results are saved encrypted so the track opens instantly
-     * next time; [fresh] ignores and replaces the saved result.
+     * Plans the picked track entirely on the phone: saved or imported pacing is used as it is;
+     * otherwise the voice's loudness, speaking rate and pauses set the pace, plus spoken cues
+     * from an imported transcript. Nothing leaves the phone. [fresh] ignores the saved result.
      */
     fun analyzeAudioTrack(
         uri: android.net.Uri,
@@ -121,16 +98,13 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         audioSyncTrackDisplayName = displayName
         audioSyncJob = viewModelScope.launch {
             try {
-                val ai = _aiSettings.value.takeIf { it.enabled } ?: runCatching { aiSettingsStore.load() }
-                    .getOrDefault(com.example.security.AiSettings()).also { _aiSettings.value = it }
-
-                // Saved analysis for this exact audio (matched by content, not name).
-                if (ai.saveResults || fresh) _audioSync.value = AudioSyncUiState.Working("Checking for saved pacing…")
-                val cacheId = if (ai.saveResults || fresh) runCatching { analysisCache.fingerprint(uri) }.getOrNull() else null
+                // Saved pacing for this exact audio (matched by content, not name).
+                _audioSync.value = AudioSyncUiState.Working("Checking for saved pacing…")
+                val cacheId = runCatching { analysisCache.fingerprint(uri) }.getOrNull()
                 if (fresh && cacheId != null) analysisCache.delete(cacheId)
-                val cached = imported ?: if (cacheId != null && ai.saveResults && !fresh) analysisCache.load(cacheId) else null
+                val cached = imported ?: if (cacheId != null && !fresh) analysisCache.load(cacheId) else null
 
-                // Your own pacing: use it as it is, with no analysis, transcription or AI.
+                // Your own pacing: use it as it is, with no analysis.
                 if (imported == null && cached != null && cached.transcriptSource == AudioAnalysisRecord.SOURCE_IMPORTED && !cached.pace.isNullOrEmpty()) {
                     showOwnPacing(cached.copy(trackName = displayName), fromSaved = true)
                     return@launch
@@ -143,43 +117,12 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 val analysis = withContext(Dispatchers.Default) { AudioSyncPlanner.analyze(decoded.envelope) }
                 val toneSteps = AudioSyncPlanner.plan(analysis)
 
-                var segments: List<TranscriptSegment> = cached?.transcriptSegments().orEmpty()
-                var transcriptBy: String? = cached?.transcriptSource?.takeIf { segments.isNotEmpty() }
-                var aiPace: List<AiPaceSegment>? = cached?.pace
-                var paceModel: String? = cached?.paceModel
+                // A transcript only comes from a file you imported; everything else is the voice.
+                val segments: List<TranscriptSegment> = cached?.transcriptSegments().orEmpty()
+                val transcriptBy: String? = cached?.transcriptSource?.takeIf { segments.isNotEmpty() }
+                val aiPace: List<AiPaceSegment>? = cached?.pace
+                val paceModel: String? = cached?.paceModel
                 val notes = mutableListOf<String>()
-
-                if (cached == null) {
-                    val geminiFirst = ai.mayUploadAudio && ai.transcribeMode == com.example.security.AiSettings.TRANSCRIBE_GEMINI
-                    var phoneReason: String? = null
-                    if (!geminiFirst) {
-                        _audioSync.value = AudioSyncUiState.Working("Transcribing on the phone…")
-                        when (val t = transcriber.transcribe(uri) { msg -> _audioSync.value = AudioSyncUiState.Working(msg) }) {
-                            is com.example.media.OnDeviceTranscriber.Result.Ok -> {
-                                val voiced = AudioSyncPlanner.voicedMask(decoded.envelope.rms)
-                                segments = SpeechCues.alignToVoiced(t.pieces, voiced, decoded.envelope.hopSeconds)
-                                if (segments.isEmpty()) phoneReason = "The phone heard no words." else transcriptBy = AudioAnalysisRecord.SOURCE_PHONE
-                            }
-                            is com.example.media.OnDeviceTranscriber.Result.Unavailable -> phoneReason = t.reason
-                            is com.example.media.OnDeviceTranscriber.Result.Failed -> phoneReason = "Phone transcription failed (${t.reason})."
-                        }
-                    }
-                    if (segments.isEmpty() && ai.mayUploadAudio) {
-                        val online = transcribeOnline(uri, ai, analysis.durationMillis, decoded.envelope)
-                        if (online.segments.isNotEmpty()) {
-                            segments = online.segments
-                            transcriptBy = online.by
-                        } else {
-                            phoneReason?.let(notes::add)
-                        }
-                        notes += online.reasons.takeIf { online.segments.isEmpty() } ?: online.reasons.map { "$it Used the next service instead." }
-                    } else if (segments.isEmpty()) {
-                        phoneReason?.let(notes::add)
-                        if (ai.enabled && ai.transcribeMode == com.example.security.AiSettings.TRANSCRIBE_PHONE) {
-                            notes += "Online transcription is set to off in Settings."
-                        }
-                    }
-                }
 
                 var planned: List<PlannedStep> = toneSteps.map { PlannedStep(it, null) }
                 var source = "Voice only"
@@ -189,42 +132,15 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                     cueCount = cues.size
                     val offline = SpeechCues.applyCues(analysis.sections, toneSteps, cues, analysis.durationMillis)
                     planned = offline.map { PlannedStep(it, null) }
-                    source = "Phrases + voice"
-                    if (aiPace == null && ai.canPlanOnline) {
-                        val prompt = AiPacePlan.buildTranscriptPrompt(segments, analysis.sections, analysis.durationMillis)
-                        val paceNotes = mutableListOf<String>()
-                        for (provider in ai.paceOrder) {
-                            if (aiPace != null) break
-                            if (provider == com.example.security.AiSettings.PROVIDER_GEMINI) {
-                                _audioSync.value = AudioSyncUiState.Working("Gemini is reading the transcript…")
-                                when (val r = geminiClient.planPace(ai, prompt, analysis.durationMillis)) {
-                                    is com.example.ai.GeminiPaceClient.Result.Ok -> { aiPace = r.segments; paceModel = "Gemini" }
-                                    is com.example.ai.GeminiPaceClient.Result.Blocked -> paceNotes += r.reason
-                                    is com.example.ai.GeminiPaceClient.Result.Failed -> paceNotes += r.reason
-                                }
-                            } else {
-                                _audioSync.value = AudioSyncUiState.Working("${ai.backupHost} is reading the transcript…")
-                                when (val r = backupClient.planPace(ai, prompt, analysis.durationMillis)) {
-                                    is com.example.ai.BackupAiClient.PaceResult.Ok -> { aiPace = r.segments; paceModel = ai.backupHost }
-                                    is com.example.ai.BackupAiClient.PaceResult.Failed -> paceNotes += r.reason
-                                }
-                            }
-                        }
-                        notes += if (aiPace == null) paceNotes.map { it } + "Using phrases and voice instead."
-                        else paceNotes.map { "$it Used the next service instead." }
-                    } else if (aiPace == null) {
-                        notes += "Online analysis is off, so phrases and voice set the pace."
-                    }
+                    source = "Your transcript + voice"
                     aiPace?.let {
                         planned = AiPacePlan.toSteps(it, analysis.sections, offline, analysis.durationMillis)
-                        source = paceModel ?: "Gemini"
+                        source = paceModel ?: "your pacing"
                     }
                 } else if (aiPace != null) {
                     // A pace plan with no transcript (for example from an imported file).
                     planned = AiPacePlan.toSteps(aiPace, analysis.sections, toneSteps, analysis.durationMillis)
                     source = paceModel ?: "Your file"
-                } else {
-                    notes += "Pace follows the voice only."
                 }
 
                 val record = AudioAnalysisRecord(
@@ -239,7 +155,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 lastAudioRecord = record
                 // Save only once there's something worth keeping, so a failed attempt is retried next time.
                 val newPace = cached != null && cached.pace == null && aiPace != null
-                if (ai.saveResults && cacheId != null && (segments.isNotEmpty() || aiPace != null) &&
+                if (cacheId != null && (segments.isNotEmpty() || aiPace != null) &&
                     (cached == null || newPace || imported != null)
                 ) {
                     runCatching { analysisCache.save(cacheId, record) }
@@ -274,79 +190,6 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             } catch (e: Exception) {
                 _audioSync.value = AudioSyncUiState.Error("Analysis failed (${e.javaClass.simpleName}).")
             }
-        }
-    }
-
-    private class OnlineTranscript(val segments: List<TranscriptSegment>, val by: String?, val reasons: List<String>)
-
-    /**
-     * Re-encodes the track once to small 16 kHz mono AAC in private cache storage (plus an .m4a
-     * copy if the backup service may be needed), tries Gemini, then the backup service, and
-     * deletes the temporary files whatever happens.
-     */
-    private suspend fun transcribeOnline(
-        uri: android.net.Uri,
-        ai: com.example.security.AiSettings,
-        durationMillis: Long,
-        envelope: EnergyEnvelope
-    ): OnlineTranscript {
-        val stamp = UUID.randomUUID().toString()
-        val aac = java.io.File(app.cacheDir, "upload_$stamp.aac")
-        val order = ai.transcriptionOrder
-        val m4a = if (order.any { it != com.example.security.AiSettings.PROVIDER_GEMINI }) java.io.File(app.cacheDir, "upload_$stamp.m4a") else null
-        val reasons = mutableListOf<String>()
-        try {
-            _audioSync.value = AudioSyncUiState.Working("Preparing audio for upload…", 0f)
-            try {
-                withContext(Dispatchers.Default) {
-                    com.example.media.AacAdtsEncoder(aac, m4a).use { enc ->
-                        audioDecoder.decode(
-                            uri,
-                            onProgress = { p -> _audioSync.value = AudioSyncUiState.Working("Preparing audio for upload…", p) },
-                            pcm16kSink = { buf, len -> enc.write(buf, len) }
-                        )
-                        enc.finish()
-                    }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                return OnlineTranscript(emptyList(), null, listOf("Couldn't prepare the audio for upload (${e.javaClass.simpleName})."))
-            }
-            for (provider in order) {
-                when (provider) {
-                    com.example.security.AiSettings.PROVIDER_GEMINI -> when (val g = geminiTranscriber.transcribe(
-                        ai, aac, com.example.media.AacAdtsEncoder.MIME, durationMillis
-                    ) { msg, p -> _audioSync.value = AudioSyncUiState.Working(msg, p) }) {
-                        is com.example.ai.GeminiTranscriber.Result.Ok -> return OnlineTranscript(g.segments, AudioAnalysisRecord.SOURCE_GEMINI, reasons)
-                        is com.example.ai.GeminiTranscriber.Result.Blocked -> reasons += g.reason
-                        is com.example.ai.GeminiTranscriber.Result.Failed -> reasons += g.reason
-                    }
-                    com.example.security.AiSettings.PROVIDER_DEEPGRAM -> if (m4a != null) {
-                        when (val d = deepgram.transcribe(ai, m4a, durationMillis) { msg, p -> _audioSync.value = AudioSyncUiState.Working(msg, p) }) {
-                            is com.example.ai.DeepgramTranscriber.Result.Ok -> return OnlineTranscript(d.segments, AudioAnalysisRecord.SOURCE_DEEPGRAM, reasons)
-                            is com.example.ai.DeepgramTranscriber.Result.Failed -> reasons += d.reason
-                        }
-                    }
-                    com.example.security.AiSettings.PROVIDER_BACKUP -> if (m4a != null) {
-                        when (val b = backupClient.transcribe(ai, m4a, durationMillis) { msg, p -> _audioSync.value = AudioSyncUiState.Working(msg, p) }) {
-                            is com.example.ai.BackupAiClient.TranscribeResult.Segments ->
-                                return OnlineTranscript(b.segments, AudioAnalysisRecord.SOURCE_BACKUP, reasons)
-                            is com.example.ai.BackupAiClient.TranscribeResult.TextOnly -> {
-                                val voiced = AudioSyncPlanner.voicedMask(envelope.rms)
-                                val segs = SpeechCues.alignToVoiced(b.pieces, voiced, envelope.hopSeconds)
-                                if (segs.isNotEmpty()) return OnlineTranscript(segs, AudioAnalysisRecord.SOURCE_BACKUP, reasons)
-                                reasons += "The backup AI heard no speech."
-                            }
-                            is com.example.ai.BackupAiClient.TranscribeResult.Failed -> reasons += b.reason
-                        }
-                    }
-                }
-            }
-            return OnlineTranscript(emptyList(), null, reasons)
-        } finally {
-            aac.delete()
-            m4a?.delete()
         }
     }
 
@@ -424,20 +267,14 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                         analyzeAudioTrack(uri, name, imported = record)
                         return@launch
                     }
-                    val ai = currentAiSettings()
-                    if (ai.saveResults) {
-                        runCatching { analysisCache.save(analysisCache.fingerprint(uri), record) }
-                            .onFailure { _edgeActionMessage.value = "Imported, but couldn't save it for next time." }
-                    }
+                    runCatching { analysisCache.save(analysisCache.fingerprint(uri), record) }
+                        .onFailure { _edgeActionMessage.value = "Imported, but couldn't save it for next time." }
                     showOwnPacing(record, fromSaved = false)
                 }
             }
         }
     }
 
-    private suspend fun currentAiSettings(): com.example.security.AiSettings =
-        _aiSettings.value.takeIf { it.enabled } ?: runCatching { aiSettingsStore.load() }
-            .getOrDefault(com.example.security.AiSettings()).also { _aiSettings.value = it }
 
     /** Ready state straight from your own pacing: nothing is analysed or sent anywhere. */
     private fun showOwnPacing(record: AudioAnalysisRecord, fromSaved: Boolean) {
@@ -512,6 +349,13 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     fun redoAudioAnalysis() {
         val uri = audioSyncUri ?: return
         analyzeAudioTrack(uri, audioSyncTrackDisplayName ?: "Audio track", fresh = true)
+    }
+
+    init {
+        // Builds that had online AI kept encrypted API keys here; remove them.
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { java.io.File(app.noBackupFilesDir, com.example.security.LEGACY_AI_SETTINGS_FILE).delete() }
+        }
     }
 
     private val _savedAnalyses = MutableStateFlow<List<com.example.security.AudioAnalysisCache.Entry>>(emptyList())
@@ -1244,7 +1088,6 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         syncedPlayer.pause()
         audioSyncJob?.cancel()
         if (_audioSync.value is AudioSyncUiState.Working) _audioSync.value = AudioSyncUiState.Idle
-        _aiSettings.value = com.example.security.AiSettings()
         _savedAnalyses.value = emptyList()
         lastAudioRecord = null
         sessionLoopJob?.cancel()

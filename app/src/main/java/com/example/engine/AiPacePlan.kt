@@ -137,19 +137,4 @@ object AiPacePlan {
         }
         return out
     }
-
-    /** Transcript lines the model reads, with the offline voice reading for context. */
-    fun buildTranscriptPrompt(segments: List<TranscriptSegment>, sections: List<AudioSection>, durationMillis: Long): String {
-        fun ts(ms: Long): String {
-            val s = ms / 1000
-            return "%02d:%02d".format(s / 60, s % 60)
-        }
-        val sb = StringBuilder()
-        sb.append("Track length: ").append(durationMillis).append(" ms (").append(ts(durationMillis)).append(")\n\n")
-        sb.append("Voice delivery by section (from on-device audio analysis):\n")
-        sections.forEach { sb.append("[").append(it.startMillis).append("-").append(it.endMillis).append(" ms] ").append(it.level.label.lowercase()).append('\n') }
-        sb.append("\nTranscript (start ms, then text):\n")
-        segments.forEach { sb.append("[").append(it.startMillis).append(" ms] ").append(it.text.replace('\n', ' ')).append('\n') }
-        return sb.toString()
-    }
 }

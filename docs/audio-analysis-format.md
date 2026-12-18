@@ -1,8 +1,8 @@
 # Pulse audio analysis file
 
 Sync to audio can import a transcript and/or pace plan for a track, and export what it made.
-On the Train tab, tap **Use my own pacing (no AI)**, pick the audio, then paste the JSON or CSV (or choose a file).
-Your pacing is used exactly as given, with no analysis, transcription or AI. It's saved with that audio file, matched by the file's content, so the next time you choose the same audio it loads instantly.
+On the Train tab, tap **Use my own pacing**, pick the audio, then paste the JSON or CSV (or choose a file).
+Your pacing is used exactly as given, with no analysis. It's saved with that audio file, matched by the file's content, so the next time you choose the same audio it loads instantly.
 For a track that's already loaded, **Import pacing** does the same. **Export** writes the JSON format.
 
 Pulse reads:
@@ -56,7 +56,7 @@ start,end,phase,intensity,note
 
 You need a transcript, a pace plan, or both.
 
-- **Transcript only:** Pulse plans the pace from it, using the online AI if it's on, otherwise phrase rules.
+- **Transcript only:** Pulse plans the pace from it with its phrase rules and the voice.
 - **Pace plan only:** any part of the track the plan doesn't cover follows the voice tone.
 - **Skipped pace parts:** any part shorter than 2 seconds, or overlapping an earlier one, is skipped.
 
@@ -64,6 +64,6 @@ The file limit is 5 MB.
 
 Imported results are saved (encrypted) like any other analysis when saving is on. Exported files are **not** encrypted.
 
-## Getting one from an AI
+## Getting one made for you
 
-Open **File format → Copy AI prompt** in the app. Then paste the prompt into any AI chat together with the audio or its transcript.
+Open **File format → Copy prompt** in the app. Then use it in any chat tool you like, outside Pulse, together with the audio or its transcript. Pulse itself never connects to the internet.

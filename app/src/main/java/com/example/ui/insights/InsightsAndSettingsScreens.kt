@@ -253,8 +253,6 @@ fun SettingsAndSecurityScreen(
     onExportArchive: (Uri, String) -> Unit,
     onImportArchive: (Uri, String) -> Unit,
     onLockNow: () -> Unit,
-    aiSettings: com.example.security.AiSettings? = null,
-    onSaveAiSettings: (com.example.security.AiSettings) -> Unit = {},
     savedAnalyses: List<com.example.security.AudioAnalysisCache.Entry> = emptyList(),
     onDeleteSavedAnalysis: (String) -> Unit = {},
     onClearSavedAnalyses: () -> Unit = {},
@@ -318,13 +316,8 @@ fun SettingsAndSecurityScreen(
             }
         }
 
-        if (aiSettings != null && !featureSettings.isEdgeModeHidden) {
-            item { OnlinePacingCard(aiSettings, onSaveAiSettings) }
-            if (aiSettings.enabled) {
-                item { DeepgramCard(aiSettings, onSaveAiSettings) }
-                item { BackupAiCard(aiSettings, onSaveAiSettings) }
-            }
-            item { SavedAnalysesCard(aiSettings, savedAnalyses, onSaveAiSettings, onDeleteSavedAnalysis, onClearSavedAnalyses, onExportSavedAnalysis) }
+        if (!featureSettings.isEdgeModeHidden) {
+            item { SavedAnalysesCard(savedAnalyses, onDeleteSavedAnalysis, onClearSavedAnalyses, onExportSavedAnalysis) }
         }
 
         // Customizable Theme Studio

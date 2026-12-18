@@ -536,7 +536,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val flags = app.applicationInfo.flags
             val ks = keystoreManager.inspectKeyStatus(snap?.activeKeyAlias ?: KeystoreManager.KEY_ALIAS)
             val sqlVer = repository.dbManager.getCipherVersion()
-            val onlineAi = runCatching { com.example.security.AiSettingsStore(app, keySession).load().enabled }.getOrDefault(false)
             val checks = SecurityStatus.evaluate(
                 SecurityInputs(
                     requestedPermissions = perms,
@@ -550,8 +549,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     strongBiometricEnrolled = ks.authenticatorsAvailable,
                     keyHierarchyVersion = snap?.keyHierarchyVersion ?: 0,
                     hasRecoveryKey = snap?.recoveryWrappedSecretB64 != null,
-                    sqlCipherVersion = sqlVer,
-                    onlineAiEnabled = onlineAi
+                    sqlCipherVersion = sqlVer
                 )
             )
             _securityReport.value = SecurityAuditReport(checks, SecurityStatus.overall(checks), sqlVer, perms)

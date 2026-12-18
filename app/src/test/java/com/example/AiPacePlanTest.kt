@@ -59,13 +59,6 @@ class AiPacePlanTest {
         val planned = AiPacePlan.toSteps(emptyList(), sections, offline, 60_000)
         assertEquals(offline, planned.map { it.step })
     }
-
-    @Test
-    fun promptListsSectionsAndTimedLines() {
-        val p = AiPacePlan.buildTranscriptPrompt(listOf(TranscriptSegment(1500, 3000, "hello there")), sections, 60_000)
-        assertTrue(p.contains("[1500 ms] hello there"))
-        assertTrue(p.contains("[0-60000 ms] calm"))
-    }
 }
 
 class OwnPacingStepsTest {
