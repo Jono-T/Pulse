@@ -252,7 +252,9 @@ fun SettingsAndSecurityScreen(
     onEndChallengeEscapeHatch: (ChallengeEntity) -> Unit,
     onExportArchive: (Uri, String) -> Unit,
     onImportArchive: (Uri, String) -> Unit,
-    onLockNow: () -> Unit
+    onLockNow: () -> Unit,
+    aiSettings: com.example.security.AiSettings? = null,
+    onSaveAiSettings: (com.example.security.AiSettings) -> Unit = {}
 ) {
     var exportPassword by remember { mutableStateOf("") }
     var importPassword by remember { mutableStateOf("") }
@@ -310,6 +312,10 @@ fun SettingsAndSecurityScreen(
                     )
                 }
             }
+        }
+
+        if (aiSettings != null && !featureSettings.isEdgeModeHidden) {
+            item { OnlinePacingCard(aiSettings, onSaveAiSettings) }
         }
 
         // Customizable Theme Studio

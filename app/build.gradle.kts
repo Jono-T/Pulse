@@ -98,7 +98,7 @@ android {
   }
 }
 
-// Lean dependency set: no network stacks (Retrofit/OkHttp/Firebase/Play Services), no
+// Lean dependency set: no network stacks (Retrofit/OkHttp/Firebase), no
 // material-icons-extended, no Moshi. kotlinx.serialization handles JSON. argon2kt is used only
 // for portable .pulsevault/.pulseroutine exports and the Partner Challenge PIN, never for unlock.
 dependencies {
@@ -126,6 +126,10 @@ dependencies {
   implementation(libs.androidx.fragment.ktx)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.argon2kt)
+  // On-device speech recognition for "Sync to audio" (runs in AICore / Play services, no
+  // model in the APK). Its usage-telemetry uploader (Firelog CCT backend) is unregistered in
+  // AndroidManifest.xml, so the only network traffic Pulse makes is the opt-in Gemini request.
+  implementation(libs.mlkit.genai.speech.recognition)
   implementation(libs.androidx.profileinstaller)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
@@ -140,7 +144,7 @@ dependencies {
 }
 
 /**
- * Fails the build if the merged manifest gains a network/Bluetooth/location/health/storage
+ * Fails the build if the merged manifest gains a network-state/Bluetooth/location/health/storage
  * permission or exports a component that isn't on the allow-list (e.g. from a transitive library).
  */
 abstract class VerifyMergedManifestSecurityTask : DefaultTask() {
@@ -165,8 +169,9 @@ abstract class VerifyMergedManifestSecurityTask : DefaultTask() {
 
     val permissionPattern = Regex("""<uses-permission(?:-sdk-23)?\s[^>]*android:name="([^"]+)"""")
     val requested = permissionPattern.findAll(text).map { it.groupValues[1] }.toSortedSet()
+    // INTERNET is the one network permission Pulse holds: it is used only by the opt-in
+    // Gemini context analysis (security/NetworkGate.kt pins the host and is off by default).
     val forbiddenPrefixes = listOf(
-      "android.permission.INTERNET",
       "android.permission.ACCESS_NETWORK_STATE",
       "android.permission.ACCESS_WIFI_STATE",
       "android.permission.CHANGE_NETWORK_STATE",

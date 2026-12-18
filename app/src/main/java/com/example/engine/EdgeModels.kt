@@ -58,7 +58,8 @@ enum class SessionMode(val label: String) {
     DECK("Challenge Deck"),
     PROGRAM("Program"),
     CUSTOM("Custom Routine"),
-    PARTNER("Partner Pass & Play")
+    PARTNER("Partner Pass & Play"),
+    AUDIO_SYNC("Audio Sync")
 }
 
 enum class ProtocolType(val label: String, val summary: String) {

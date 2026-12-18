@@ -82,7 +82,9 @@ fun ActiveSessionScreen(
     onSaveCompleted: (focus: Int, distraction: Int, technique: String, notes: String) -> Unit,
     onDiscardCompleted: () -> Unit,
     onSelectCompareSession: (String?) -> Unit,
-    onCloseFinished: () -> Unit
+    onCloseFinished: () -> Unit,
+    audioTrackName: String? = null,
+    audioNotes: List<Pair<Long, String>> = emptyList()
 ) {
     val view = LocalView.current
     val activity = LocalActivity.current
@@ -251,6 +253,17 @@ fun ActiveSessionScreen(
                         IconButton(onClick = onDismissBreakNudge) {
                             Icon(Icons.Default.Close, contentDescription = "Dismiss break prompt")
                         }
+                    }
+                }
+            }
+
+            if (audioTrackName != null && !isBlackout && state.phase != SessionPhase.COMPLETE) {
+                val elapsedMs = elapsedSec * 1000
+                val note = audioNotes.lastOrNull { it.first <= elapsedMs }?.second
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text("♪ $audioTrackName", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        if (note != null) Text(note, style = MaterialTheme.typography.titleMedium, color = accentColor)
                     }
                 }
             }

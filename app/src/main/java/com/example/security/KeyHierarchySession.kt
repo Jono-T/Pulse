@@ -58,6 +58,11 @@ class KeyHierarchySession(
         return KeyHierarchy.deriveDbRawHexKey(mk)
     }
 
+    fun deriveAppSecretsKeyCopy(): ByteArray {
+        val mk = masterKey ?: throw IllegalStateException("Vault is locked")
+        return KeyHierarchy.deriveAppSecretsKey(mk)
+    }
+
     fun derivePhotoWrapKeyCopy(): ByteArray {
         val mk = masterKey ?: throw IllegalStateException("Vault is locked")
         return KeyHierarchy.derivePhotoWrapKey(mk)
@@ -213,6 +218,7 @@ class KeyHierarchySession(
         configStore.cryptoShredAllSecrets()
         runCatching { context.deleteDatabase("pulse_vault.db") }
         runCatching { File(context.filesDir, "vault_photos").deleteRecursively() }
+        runCatching { File(context.noBackupFilesDir, AiSettingsStore.FILE_NAME).delete() }
     }
 
     fun lockNow() {
