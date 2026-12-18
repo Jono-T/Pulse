@@ -151,9 +151,28 @@ class PulseDatabaseManager(
 private object PerformancePragmas : SQLiteDatabaseHook {
     override fun preKey(connection: SQLiteConnection) {}
     override fun postKey(connection: SQLiteConnection) {
-        connection.execute("PRAGMA cipher_memory_security = OFF;", null, null)
+        connection.setPragma("PRAGMA cipher_memory_security = OFF;")
         connection.executeForString("PRAGMA journal_mode = WAL;", null, null)
-        connection.execute("PRAGMA synchronous = NORMAL;", null, null)
-        connection.execute("PRAGMA secure_delete = FAST;", null, null)
+        connection.setPragma("PRAGMA synchronous = NORMAL;")
+        // secure_delete echoes its new value as a result row (2 for FAST), so it must be run as
+        // a query: execute() rejects any statement that returns rows and the open would fail.
+        connection.executeForLong("PRAGMA secure_delete = FAST;", null, null)
+    }
+}
+
+/**
+ * Runs a setting pragma whether or not it echoes a result row. execute() refuses statements that
+ * return rows, but by then SQLite has already applied the setting, so the same pragma is re-run as
+ * a one-row query only in that case. Any other error still fails the open.
+ */
+private fun SQLiteConnection.setPragma(sql: String) {
+    try {
+        execute(sql, null, null)
+    } catch (e: RuntimeException) {
+        if (e.message?.contains("rawQuery", ignoreCase = true) == true) {
+            executeForString(sql, null, null)
+        } else {
+            throw e
+        }
     }
 }

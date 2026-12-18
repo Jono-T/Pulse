@@ -170,11 +170,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     viewModelScope.launch {
                         _isDerivingKey.value = true
                         try {
-                            _justGeneratedRecoveryCode.value = keySession.initializeVault(authedCipher)
-                            onUnlockedInternal()
-                        } catch (e: Exception) {
-                            keystoreManager.deleteWrapKey()
-                            _lockError.value = e.message ?: "Setup failed"
+                            val code = try {
+                                keySession.initializeVault(authedCipher)
+                            } catch (e: Exception) {
+                                // Nothing was created yet, so the half-made key can go.
+                                keystoreManager.deleteWrapKey()
+                                _lockError.value = e.message ?: "Setup failed"
+                                return@launch
+                            }
+                            _justGeneratedRecoveryCode.value = code
+                            // The vault now exists; a database problem must not delete its key.
+                            openVaultAfterUnlock()
                         } finally {
                             _isDerivingKey.value = false
                         }
@@ -326,7 +332,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             is UnlockOutcome.Unlocked -> {
                 outcome.rotatedRecoveryCode?.let { _justGeneratedRecoveryCode.value = it }
                 _lockGateMode.value = LockGateMode.UNLOCK
-                onUnlockedInternal()
+                openVaultAfterUnlock()
             }
             UnlockOutcome.KeyInvalidated -> {
                 _keyInvalidated.value = true
@@ -337,6 +343,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 _lockError.value = "Too many incorrect Recovery Keys. Wait ${outcome.remainingSeconds}s before retrying."
             UnlockOutcome.LegacyPassphraseVault -> _lockGateMode.value = LockGateMode.LEGACY_UNSUPPORTED
             is UnlockOutcome.Failed -> _lockError.value = outcome.message
+        }
+    }
+
+    /**
+     * Opens the database and starts the data streams after a successful unlock. A failure here
+     * (for example the database refusing to open) locks the vault again and shows the reason,
+     * instead of escaping the coroutine and crashing the app. Keys and data are left untouched.
+     */
+    private suspend fun openVaultAfterUnlock() {
+        try {
+            onUnlockedInternal()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lockVaultNow()
+            _lockError.value = "Couldn't open the vault (${e.javaClass.simpleName}: ${e.message ?: "no details"}). " +
+                "Your data is untouched. Try again, and if it keeps happening, send this message to support."
         }
     }
 
