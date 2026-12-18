@@ -19,13 +19,14 @@ import com.example.engine.SessionPhase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -54,7 +55,10 @@ class CueController(private val context: Context) {
     private var callbackRegistered = false
     private var ambientJob: Job? = null
     private var tempoJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Parsed cue sounds, read from res/raw once per process instead of on every cue. */
+    private val cueCache = ConcurrentHashMap<Int, WavPcm>()
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -176,7 +180,7 @@ class CueController(private val context: Context) {
                 .build()
 
             val pcm = ShortArray(bufSamples)
-            val rng = SecureRandom()
+            val rng = XorShiftNoise()
             var brownState = 0.0
             var phase = 0.0
             try {
@@ -185,7 +189,7 @@ class CueController(private val context: Context) {
                     for (i in pcm.indices) {
                         val sample = when (type) {
                             AmbientSoundType.BROWN_NOISE -> {
-                                val white = (rng.nextDouble() * 2.0 - 1.0)
+                                val white = rng.nextBipolar()
                                 brownState = (brownState + 0.03 * white) / 1.03
                                 brownState * 0.65
                             }
@@ -195,7 +199,7 @@ class CueController(private val context: Context) {
                                 (0.7 * sin(phase) + 0.3 * sin(phase * 1.5)) * 0.18
                             }
                             AmbientSoundType.RAIN -> {
-                                val white = (rng.nextDouble() * 2.0 - 1.0)
+                                val white = rng.nextBipolar()
                                 brownState = (brownState + 0.12 * white) / 1.12
                                 (brownState * 0.35 + white * 0.05)
                             }
@@ -219,14 +223,21 @@ class CueController(private val context: Context) {
         ambientJob = null
     }
 
+    private fun loadCue(rawResId: Int): WavPcm? {
+        cueCache[rawResId]?.let { return it }
+        val parsed = runCatching {
+            context.resources.openRawResource(rawResId).use { WavPcm.parse(it.readBytes()) }
+        }.getOrNull() ?: return null
+        cueCache[rawResId] = parsed
+        return parsed
+    }
+
     private fun playBundledWavAsync(rawResId: Int) {
         scope.launch(Dispatchers.IO) {
-            runCatching {
-                val bytes = context.resources.openRawResource(rawResId).use { it.readBytes() }
-                if (bytes.size <= 44) return@launch
-                val pcmData = bytes.copyOfRange(44, bytes.size) // standard 44-byte WAV header
-                val sr = 22050
-                val track = AudioTrack.Builder()
+            val wav = loadCue(rawResId) ?: return@launch
+            var track: AudioTrack? = null
+            try {
+                track = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -236,18 +247,25 @@ class CueController(private val context: Context) {
                     .setAudioFormat(
                         AudioFormat.Builder()
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sr)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .setSampleRate(wav.sampleRate)
+                            .setChannelMask(
+                                if (wav.channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+                            )
                             .build()
                     )
-                    .setBufferSizeInBytes(pcmData.size.coerceAtLeast(2048))
+                    .setBufferSizeInBytes(wav.pcm.size.coerceAtLeast(2048))
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
-                track.write(pcmData, 0, pcmData.size)
+                track.write(wav.pcm, 0, wav.pcm.size)
                 track.play()
-                delay(((pcmData.size / 2) * 1000L / sr) + 120L)
-                track.stop()
-                track.release()
+                delay(wav.durationMillis + 120L)
+            } catch (_: Exception) {
+                // A cue that can't play is skipped; haptics already fired.
+            } finally {
+                track?.let { t ->
+                    runCatching { t.stop() }
+                    t.release()
+                }
             }
         }
     }

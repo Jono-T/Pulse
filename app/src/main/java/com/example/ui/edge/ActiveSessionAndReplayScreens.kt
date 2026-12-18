@@ -41,8 +41,14 @@ import com.example.engine.SessionLiveState
 import com.example.engine.SessionPhase
 import com.example.media.AmbientSoundType
 import java.util.Locale
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/** Lowest brightness that still keeps the panel on; the plan's Blackout level. */
+private const val BLACKOUT_BRIGHTNESS = 0.01f
 
 @Composable
 fun ActiveSessionScreen(
@@ -88,17 +94,19 @@ fun ActiveSessionScreen(
         }
     }
 
-    // Dim OLED brightness to 0.01f in Blackout Mode and restore on exit
+    // Blackout: OLED brightness 0.01f and system bars hidden (swipe to peek), both restored
+    // when Blackout is turned off or the session screen closes.
     DisposableEffect(isBlackout) {
         val window = activity?.window
-        val prevBrightness = window?.attributes?.screenBrightness ?: -1f
-        if (window != null && isBlackout) {
-            window.attributes = window.attributes.apply { screenBrightness = 0.01f }
-        }
+        if (window == null || !isBlackout) return@DisposableEffect onDispose { }
+        val prevBrightness = window.attributes.screenBrightness
+        window.attributes = window.attributes.apply { screenBrightness = BLACKOUT_BRIGHTNESS }
+        val insets = WindowCompat.getInsetsController(window, window.decorView)
+        insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insets.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
-            if (window != null && isBlackout) {
-                window.attributes = window.attributes.apply { screenBrightness = prevBrightness }
-            }
+            window.attributes = window.attributes.apply { screenBrightness = prevBrightness }
+            insets.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -134,7 +142,7 @@ fun ActiveSessionScreen(
         remember { mutableFloatStateOf(0.85f) }
     } else {
         val transition = rememberInfiniteTransition(label = "pulse_ring")
-        val bpmBucket = ((state.currentBpm.coerceIn(40, 150) + 5) / 10) * 10
+        val bpmBucket = com.example.engine.SessionTicker.bpmBucket(state.currentBpm)
         val durationMs = (60_000 / bpmBucket).coerceIn(400, 1500)
         val spec = remember(durationMs) {
             infiniteRepeatable<Float>(tween(durationMs), RepeatMode.Reverse)
@@ -402,9 +410,10 @@ private fun ArousalSparkline(
     lineColor: Color,
     modifier: Modifier = Modifier
 ) {
+    // One Path for the composable's lifetime: it is reset and refilled on each draw.
+    val path = remember { Path() }
     Box(
         modifier = modifier.drawWithCache {
-            val path = Path()
             onDrawBehind {
                 if (trace.size < 2) return@onDrawBehind
                 path.reset()

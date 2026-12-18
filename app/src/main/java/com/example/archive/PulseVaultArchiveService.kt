@@ -583,8 +583,18 @@ class PulseVaultArchiveService(
 
     suspend fun importRoutineFromUri(uri: Uri, passwordChars: CharArray?): RoutineTemplateEntity =
         withContext(Dispatchers.IO) {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: throw IllegalStateException("Cannot read .pulseroutine file")
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val limit = com.example.engine.RoutineGraph.MAX_ROUTINE_FILE_BYTES
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > limit) throw IllegalArgumentException("Routine file is too large")
+                }
+                out.toByteArray()
+            } ?: throw IllegalStateException("Cannot read .pulseroutine file")
             if (bytes.size < MAGIC_ROUTINE.size + 16 + 12 + 16 ||
                 !bytes.copyOfRange(0, MAGIC_ROUTINE.size).contentEquals(MAGIC_ROUTINE)
             ) {
@@ -611,7 +621,11 @@ class PulseVaultArchiveService(
             } finally {
                 key.fill(0)
             }
-            val payload = json.decodeFromString<RoutineExportPayload>(plain.toString(Charsets.UTF_8))
+            val decoded = json.decodeFromString<RoutineExportPayload>(plain.toString(Charsets.UTF_8))
+            plain.fill(0)
+            val payload = com.example.engine.RoutineGraph.sanitize(decoded).getOrElse {
+                throw IllegalArgumentException("Routine can't be imported: ${it.message}")
+            }
             val entity = RoutineTemplateEntity(
                 id = "rt_${java.util.UUID.randomUUID()}",
                 name = payload.name,
