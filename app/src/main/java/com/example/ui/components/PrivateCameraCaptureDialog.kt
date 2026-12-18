@@ -115,6 +115,12 @@ fun PrivateCameraCaptureDialog(
                             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                             .build()
                     }
+                    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+                    DisposableEffect(lifecycleOwner) {
+                        onDispose {
+                            runCatching { boundProvider?.unbindAll() }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -129,13 +135,19 @@ fun PrivateCameraCaptureDialog(
                                 providerFuture.addListener({
                                     runCatching {
                                         val provider = providerFuture.get()
+                                        boundProvider = provider
+                                        val selector = when {
+                                            provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                                            provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                                            else -> throw IllegalStateException("No camera hardware available")
+                                        }
                                         val preview = Preview.Builder().build().also {
                                             it.surfaceProvider = previewView.surfaceProvider
                                         }
                                         provider.unbindAll()
                                         provider.bindToLifecycle(
                                             lifecycleOwner,
-                                            CameraSelector.DEFAULT_BACK_CAMERA,
+                                            selector,
                                             preview,
                                             imageCapture
                                         )

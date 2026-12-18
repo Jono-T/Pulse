@@ -1,6 +1,6 @@
 package com.example.ui.edge
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -27,7 +27,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -42,6 +41,7 @@ import com.example.engine.SessionLiveState
 import com.example.engine.SessionPhase
 import com.example.media.AmbientSoundType
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @Composable
@@ -78,7 +78,7 @@ fun ActiveSessionScreen(
     onCloseFinished: () -> Unit
 ) {
     val view = LocalView.current
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
 
     // Keep screen on without needing a Foreground Service or notification
     DisposableEffect(Unit) {
@@ -134,11 +134,15 @@ fun ActiveSessionScreen(
         remember { mutableFloatStateOf(0.85f) }
     } else {
         val transition = rememberInfiniteTransition(label = "pulse_ring")
-        val durationMs = (60_000 / state.currentBpm.coerceIn(35, 150)).coerceIn(350, 1800)
+        val bpmBucket = ((state.currentBpm.coerceIn(40, 150) + 5) / 10) * 10
+        val durationMs = (60_000 / bpmBucket).coerceIn(400, 1500)
+        val spec = remember(durationMs) {
+            infiniteRepeatable<Float>(tween(durationMs), RepeatMode.Reverse)
+        }
         transition.animateFloat(
             initialValue = 0.72f,
             targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(durationMs), RepeatMode.Reverse),
+            animationSpec = spec,
             label = "ring_anim"
         )
     }
@@ -312,7 +316,7 @@ fun ActiveSessionScreen(
                     }
                     Slider(
                         value = state.currentArousal.toFloat(),
-                        onValueChange = { onArousalChange(it.toInt()) },
+                        onValueChange = { onArousalChange(it.roundToInt()) },
                         valueRange = 0f..10f,
                         steps = 9
                     )
@@ -512,9 +516,9 @@ private fun PostSessionReviewScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Quick-Tag Session", style = MaterialTheme.typography.titleMedium)
                         Text("Focus: $focus / 5", style = MaterialTheme.typography.bodyMedium)
-                        Slider(value = focus.toFloat(), onValueChange = { focus = it.toInt() }, valueRange = 1f..5f, steps = 3)
+                        Slider(value = focus.toFloat(), onValueChange = { focus = it.roundToInt() }, valueRange = 1f..5f, steps = 3)
                         Text("Distraction: $distraction / 5", style = MaterialTheme.typography.bodyMedium)
-                        Slider(value = distraction.toFloat(), onValueChange = { distraction = it.toInt() }, valueRange = 1f..5f, steps = 3)
+                        Slider(value = distraction.toFloat(), onValueChange = { distraction = it.roundToInt() }, valueRange = 1f..5f, steps = 3)
                         OutlinedTextField(
                             value = technique,
                             onValueChange = { technique = it },

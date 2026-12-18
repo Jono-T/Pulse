@@ -28,6 +28,7 @@ import com.example.engine.*
 import com.example.ui.components.LocalSuppressNextStopLock
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
+import kotlin.math.roundToInt
 
 @Composable
 fun EdgeModeHubScreen(
@@ -172,7 +173,7 @@ private fun EdgeTrainTab(
                     }
                     if (useOdds) {
                         Text("Locked Finish Odds: $oddsPercent%", style = MaterialTheme.typography.labelMedium)
-                        Slider(value = oddsPercent.toFloat(), onValueChange = { oddsPercent = it.toInt() }, valueRange = 0f..100f)
+                        Slider(value = oddsPercent.toFloat(), onValueChange = { oddsPercent = it.roundToInt() }, valueRange = 0f..100f)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = oddsHidden, onCheckedChange = { oddsHidden = it })
                             Text("Hide odds during session")
@@ -419,7 +420,7 @@ private fun CustomBuilderTab(
                     }
 
                     Text("Loop entire sequence: ${loopCount}x", style = MaterialTheme.typography.bodyMedium)
-                    Slider(value = loopCount.toFloat(), onValueChange = { loopCount = it.toInt() }, valueRange = 1f..6f, steps = 4)
+                    Slider(value = loopCount.toFloat(), onValueChange = { loopCount = it.roundToInt() }, valueRange = 1f..6f, steps = 4)
 
                     Button(
                         onClick = {
@@ -473,7 +474,8 @@ private fun CustomBuilderTab(
                         OutlinedButton(onClick = {
                             pendingExportRoutine = routine
                             suppressNextStopLock()
-                            exportLauncher.launch("${routine.name.replace(" ", "_")}.pulseroutine")
+                            val safeName = routine.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "routine" }
+                            exportLauncher.launch("$safeName.pulseroutine")
                         }) { Text("Share") }
                         IconButton(onClick = { onDelete(routine) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete routine")
@@ -617,9 +619,9 @@ private fun ChallengesAndPartnerTab(
                         Text("Start Multi-Day or Partner Challenge", style = MaterialTheme.typography.titleMedium)
                         OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Challenge Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Text("Target Sessions: $sessions over $days days")
-                        Slider(value = sessions.toFloat(), onValueChange = { sessions = it.toInt() }, valueRange = 2f..14f, steps = 11)
+                        Slider(value = sessions.toFloat(), onValueChange = { sessions = it.roundToInt() }, valueRange = 2f..14f, steps = 11)
                         Text("Starting Finish Odds: $initialOdds% (+10% per session)")
-                        Slider(value = initialOdds.toFloat(), onValueChange = { initialOdds = it.toInt() }, valueRange = 0f..80f)
+                        Slider(value = initialOdds.toFloat(), onValueChange = { initialOdds = it.roundToInt() }, valueRange = 0f..80f)
                         OutlinedTextField(
                             value = partnerPin,
                             onValueChange = { partnerPin = it },

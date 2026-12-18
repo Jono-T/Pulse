@@ -6,6 +6,7 @@
     <!-- Required by Window.setHideOverlayWindows(true) (tapjacking/overlay protection, API 31+). -->
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- Hard guarantee: strip any transitive network or broad storage permissions.

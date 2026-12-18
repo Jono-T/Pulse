@@ -29,6 +29,7 @@ import com.example.ui.components.LocalSuppressNextStopLock
 import com.example.ui.components.PrivateCameraCaptureDialog
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,6 +141,7 @@ fun EntryComposerDialog(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -175,10 +177,10 @@ fun EntryComposerDialog(
                     }
                 }
 
-                SliderMetricRow("Duration", "$durationMin min", durationMin.toFloat(), 1f..90f) { durationMin = it.toInt() }
-                SliderMetricRow("Intensity / Volume", "$intensity / 5", intensity.toFloat(), 1f..5f) { intensity = it.toInt() }
-                SliderMetricRow("Mood", "$mood / 5", mood.toFloat(), 1f..5f) { mood = it.toInt() }
-                SliderMetricRow("Energy", "$energy / 5", energy.toFloat(), 1f..5f) { energy = it.toInt() }
+                SliderMetricRow("Duration", "$durationMin min", durationMin.toFloat(), 1f..90f) { durationMin = it.roundToInt() }
+                SliderMetricRow("Intensity / Volume", "$intensity / 5", intensity.toFloat(), 1f..5f) { intensity = it.roundToInt() }
+                SliderMetricRow("Mood", "$mood / 5", mood.toFloat(), 1f..5f) { mood = it.roundToInt() }
+                SliderMetricRow("Energy", "$energy / 5", energy.toFloat(), 1f..5f) { energy = it.roundToInt() }
 
                 Text("Tags", style = MaterialTheme.typography.titleMedium)
                 Row(

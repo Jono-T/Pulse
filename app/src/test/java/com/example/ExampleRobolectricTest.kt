@@ -27,4 +27,12 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertNotEquals(com.example.security.KeystoreManager.KEY_ALIAS, alt)
     org.junit.Assert.assertEquals(com.example.security.KeystoreManager.KEY_ALIAS, km.standbyAlias(alt))
   }
+
+  @Test
+  fun `mainActivity launches cleanly on API 36 without SecurityException`() {
+    val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+    val activity = controller.get()
+    org.junit.Assert.assertNotNull(activity)
+    controller.pause().stop().destroy()
+  }
 }

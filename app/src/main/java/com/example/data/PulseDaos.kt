@@ -107,6 +107,9 @@ interface EdgeDao {
     @Query("SELECT * FROM edge_sessions WHERE isCheckpointedActive = 1 LIMIT 1")
     suspend fun getCheckpointedActiveSession(): EdgeSessionEntity?
 
+    @Query("SELECT * FROM edge_sessions WHERE isCheckpointedActive = 1 LIMIT 1")
+    fun observeCheckpointedActiveSession(): Flow<EdgeSessionEntity?>
+
     @Query("SELECT * FROM edge_sessions WHERE isCheckpointedActive = 0 ORDER BY startedAt DESC")
     fun observeCompletedSessions(): Flow<List<EdgeSessionEntity>>
 
@@ -115,6 +118,9 @@ interface EdgeDao {
 
     @Query("SELECT * FROM edge_sessions WHERE id = :id LIMIT 1")
     suspend fun getSessionById(id: String): EdgeSessionEntity?
+
+    @Query("SELECT * FROM edge_sessions WHERE entryId = :entryId LIMIT 1")
+    suspend fun getSessionByEntryId(entryId: String): EdgeSessionEntity?
 
     @Query("SELECT * FROM edge_sessions")
     suspend fun getAllSessionsOnce(): List<EdgeSessionEntity>

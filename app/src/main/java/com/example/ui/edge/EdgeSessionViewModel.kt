@@ -68,6 +68,8 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     private var activeProgramId: String? = null
     private var activeRoutineId: String? = null
+    private var activeHapticStyle: HapticStyle = HapticStyle.STANDARD
+    private var activeApproachCueEnabled: Boolean = true
     private var sessionStartedWallMillis: Long = 0L
     private var lastPhaseObserved: SessionPhase = SessionPhase.IDLE
     private var engineLoopJob: Job? = null
@@ -87,7 +89,13 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             activeProgramId = null
             activeRoutineId = null
             sessionStartedWallMillis = System.currentTimeMillis()
-            val st = engine.startFreeSession(odds, oddsHidden, settings.maxSessionMinutes, coach)
+            val st = engine.startFreeSession(
+                finishOddsPercent = odds,
+                oddsHidden = oddsHidden,
+                maxMinutes = settings.maxSessionMinutes,
+                coach = coach,
+                enableBreakNudges = settings.enableBreakNudges
+            )
             onSessionStarted(st, HapticStyle.STANDARD)
         }
     }
@@ -108,7 +116,19 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             activeProgramId = programId
             activeRoutineId = null
             sessionStartedWallMillis = System.currentTimeMillis()
-            val st = engine.startGuidedSession(preset, tempo, rounds, odds, oddsHidden, settings.maxSessionMinutes, coach, protocol, programId)
+            val st = engine.startGuidedSession(
+                preset = preset,
+                tempo = tempo,
+                rounds = rounds,
+                finishOddsPercent = odds,
+                oddsHidden = oddsHidden,
+                maxMinutes = settings.maxSessionMinutes,
+                coach = coach,
+                protocol = protocol,
+                programId = programId,
+                enablePacedBreathingDefault = settings.enablePacedBreathingDefault,
+                enableBreakNudges = settings.enableBreakNudges
+            )
             onSessionStarted(st, HapticStyle.STANDARD)
         }
     }
@@ -125,7 +145,14 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             activeProgramId = null
             activeRoutineId = null
             sessionStartedWallMillis = System.currentTimeMillis()
-            val st = engine.startDeckSession(enabled, odds, oddsHidden, settings.maxSessionMinutes, coach)
+            val st = engine.startDeckSession(
+                cards = enabled,
+                finishOddsPercent = odds,
+                oddsHidden = oddsHidden,
+                maxMinutes = settings.maxSessionMinutes,
+                coach = coach,
+                enableBreakNudges = settings.enableBreakNudges
+            )
             onSessionStarted(st, HapticStyle.STANDARD)
         }
     }
@@ -157,7 +184,8 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 oddsHidden = oddsHidden,
                 maxMinutes = settings.maxSessionMinutes,
                 coach = coach,
-                isPartnerMode = isPartnerMode
+                isPartnerMode = isPartnerMode,
+                enableBreakNudges = settings.enableBreakNudges
             )
             onSessionStarted(st, HapticStyle.STANDARD)
         }
@@ -180,6 +208,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun prepareAudioAndDisplay(settings: VaultFeatureSettingsEntity) {
+        activeApproachCueEnabled = settings.enableApproachCue
         _isBlackoutMode.value = settings.blackoutByDefault
         _isLowLightMode.value = true
         _speakerOverride.value = false
@@ -189,6 +218,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun onSessionStarted(st: SessionLiveState, hapticStyle: HapticStyle) {
+        activeHapticStyle = hapticStyle
         _sessionState.value = st
         _visibleElapsedSec.value = st.totalActiveMillis / 1000L
         _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
@@ -270,7 +300,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 cueController.triggerPhaseCue(st.phase, style, _audioCuesEnabled.value)
             }
         }
-        if (!prevApproach && st.approachWarningTriggered) {
+        if (!prevApproach && st.approachWarningTriggered && activeApproachCueEnabled) {
             cueController.triggerApproachCue(_audioCuesEnabled.value)
         }
     }
@@ -296,8 +326,16 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     fun onResumeTap() {
         val st = engine.resumeSession()
         _sessionState.value = st
-        if (st.phase != SessionPhase.PAUSED && _ambientSound.value != AmbientSoundType.NONE) {
-            cueController.startAmbient(_ambientSound.value)
+        _visibleElapsedSec.value = st.totalActiveMillis / 1000L
+        _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
+        if (st.phase != SessionPhase.PAUSED && st.phase != SessionPhase.COMPLETE) {
+            cueController.startObservingAudioDevices()
+            if (engineLoopJob?.isActive != true || timerLoopJob?.isActive != true) {
+                startLoops(activeHapticStyle)
+            }
+            if (_ambientSound.value != AmbientSoundType.NONE) {
+                cueController.startAmbient(_ambientSound.value)
+            }
         }
     }
 

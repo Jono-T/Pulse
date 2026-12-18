@@ -54,6 +54,8 @@ class PulseDatabaseManager(
     private val mutex = Mutex()
     @Volatile
     private var dbInstance: PulseDatabase? = null
+    @Volatile
+    private var nativeLoaded = false
 
     /** Default rows are seeded at most once per open (i.e. once per unlock), not on every call. */
     @Volatile
@@ -61,7 +63,6 @@ class PulseDatabaseManager(
         private set
 
     init {
-        System.loadLibrary("sqlcipher")
         keySession.registerLockCallback {
             closeOnLockSync()
         }
@@ -75,6 +76,10 @@ class PulseDatabaseManager(
         dbInstance?.let { if (it.isOpen) return it }
         return mutex.withLock {
             dbInstance?.let { if (it.isOpen) return@withLock it }
+            if (!nativeLoaded) {
+                System.loadLibrary("sqlcipher")
+                nativeLoaded = true
+            }
             val rawKey = keySession.deriveDbRawHexKeyBytes()
             val factory = SupportOpenHelperFactory(rawKey, PerformancePragmas, true)
             val db = try {

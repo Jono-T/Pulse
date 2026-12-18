@@ -75,7 +75,7 @@ class KeystoreManager(private val context: Context) {
             keyGenerator.init(buildSpec(alias = alias, useStrongBox = tryStrongBox))
             keyGenerator.generateKey()
         } catch (e: Exception) {
-            if (tryStrongBox && (e is StrongBoxUnavailableException || e.cause is StrongBoxUnavailableException)) {
+            if (tryStrongBox && (e is StrongBoxUnavailableException || e.cause is StrongBoxUnavailableException || e is java.security.ProviderException)) {
                 keyGenerator.init(buildSpec(alias = alias, useStrongBox = false))
                 keyGenerator.generateKey()
             } else {

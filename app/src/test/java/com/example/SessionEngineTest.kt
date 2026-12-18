@@ -163,8 +163,9 @@ class SessionEngineTest {
         engine.resumeSession()
         val done = engine.stopAndEvaluateDecision()
 
-        assertEquals(30, done.summary!!.totalDurationSec)
-        assertEquals(25, done.summary!!.avgRecoverySec)
+        val summary = done.summary!!
+        assertEquals(30, summary.totalDurationSec)
+        assertEquals(25, summary.avgRecoverySec)
     }
 
     @Test

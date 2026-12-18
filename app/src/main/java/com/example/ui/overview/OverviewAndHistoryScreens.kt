@@ -422,7 +422,7 @@ fun HistoryScreen(
             ) {
                 items(
                     count = pagingItems.itemCount,
-                    key = { idx -> pagingItems[idx]?.id ?: idx }
+                    key = { idx -> pagingItems.peek(idx)?.id ?: idx }
                 ) { idx ->
                     val item = pagingItems[idx] ?: return@items
                     HistorySummaryCard(
@@ -517,6 +517,34 @@ fun EntryDetailDialog(
                     "Context: ${details.entry.contextType} • ${details.entry.durationMinutes} min\nIntensity ${details.entry.intensityScore}/5 • Mood ${details.entry.moodRating}/5 • Energy ${details.entry.energyLevel}/5",
                     style = MaterialTheme.typography.bodyMedium
                 )
+                details.edgeSession?.let { es ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Edge Session • ${es.mode}" + (es.protocolType?.let { " ($it)" } ?: ""),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                "Score: ${es.controlScore}/100 • Edges: ${es.edgeCount} • Close Calls: ${es.closeCallCount}\nAvg Edge: ${es.avgTimeToEdgeSec}s • Avg Recovery: ${es.avgRecoverySec}s • Decision: ${es.finishOutcome}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (!es.coachTakeaway.isNullOrBlank()) {
+                                Text(
+                                    es.coachTakeaway,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
                 if (details.tags.isNotEmpty()) {
                     Text(
                         "Tags: ${details.tags.joinToString(", ") { it.name }}",

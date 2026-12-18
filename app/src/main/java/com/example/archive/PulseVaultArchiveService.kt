@@ -2,6 +2,7 @@ package com.example.archive
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import com.example.data.*
 import com.example.engine.RoutineExportPayload
 import com.example.media.PhotoVaultManager
@@ -25,6 +26,7 @@ import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -402,21 +404,9 @@ class PulseVaultArchiveService(
                 val entryDao = db.entryDao()
                 val edgeDao = db.edgeDao()
 
-                if (migrated.tags.isNotEmpty()) {
-                    entryDao.upsertTags(migrated.tags.map { TagEntity(it.id, it.name, it.colorHex, it.isBuiltIn) })
-                }
-                for (e in migrated.entries) {
-                    entryDao.upsertEntry(
-                        PulseEntryEntity(e.id, e.timestampMillis, e.durationMinutes, e.intensityScore, e.moodRating, e.energyLevel, e.contextType, e.notes, e.createdAt, e.updatedAt)
-                    )
-                    entryDao.deleteTagsForEntry(e.id)
-                    if (e.tagIds.isNotEmpty()) {
-                        entryDao.insertEntryTagRefs(e.tagIds.map { EntryTagCrossRef(e.id, it) })
-                    }
-                }
-
                 var importedPhotos = 0
                 val existingPhotos = entryDao.getAllPhotosOnce().associateBy { it.id }
+                val ingestedPhotos = mutableListOf<PhotoAttachmentEntity>()
                 try {
                     for (pref in migrated.photos) {
                         val existing = existingPhotos[pref.id]
@@ -430,92 +420,114 @@ class PulseVaultArchiveService(
                             overridePhotoId = pref.id,
                             createdAtMillis = pref.createdAt
                         )
-                        entryDao.insertPhotos(listOf(storedPhoto))
+                        ingestedPhotos += storedPhoto
                         importedPhotos++
                     }
                 } finally {
                     photoBytesMap.values.forEach { it.fill(0) }
                 }
 
-                for (s in migrated.edgeSessions) {
-                    edgeDao.upsertSession(
-                        EdgeSessionEntity(
-                            s.id, s.entryId, s.mode, s.protocolType, s.tempoPattern,
-                            s.programLevelId, s.routineTemplateId, s.startedAt, s.endedAt,
-                            s.edgeCount, s.closeCallCount, s.avgTimeToEdgeSec, s.avgRecoverySec,
-                            s.controlScore, s.finishOutcome, s.oddsAtStart, s.oddsHidden,
-                            s.focusScore, s.distractionLevel, s.techniqueLabel, s.coachTakeaway,
-                            false, null
-                        )
-                    )
-                }
-                val sessionIdsToReplaceEvents = (
-                    migrated.edgeSessions.map { it.id } + migrated.edgeEvents.map { it.sessionId }
-                ).toSet()
-                sessionIdsToReplaceEvents.forEach { sid ->
-                    edgeDao.deleteEventsForSession(sid)
-                }
-                if (migrated.edgeEvents.isNotEmpty()) {
-                    edgeDao.insertEvents(migrated.edgeEvents.map { EdgeEventEntity(sessionId = it.sessionId, type = it.type, elapsedMillis = it.elapsedMillis, arousalLevel = it.arousalLevel, payload = it.payload) })
-                }
-                if (migrated.cards.isNotEmpty()) {
-                    edgeDao.upsertCards(migrated.cards.map { ChallengeCardEntity(it.id, it.title, it.instructionText, it.phaseSpecJson, it.isBuiltIn, it.isEnabled) })
-                }
-                if (migrated.programs.isNotEmpty()) {
-                    edgeDao.upsertPrograms(
-                        migrated.programs.map {
-                            ProgramProgressEntity(
-                                levelId = it.levelId,
-                                programName = it.programName,
-                                levelOrder = it.levelOrder,
-                                goalSummary = it.goalSummary,
-                                targetEdges = it.targetEdges,
-                                targetDurationMin = it.targetDurationMin,
-                                maxRecoverySec = it.maxRecoverySec,
-                                isUnlocked = it.isUnlocked,
-                                isCompleted = it.isCompleted,
-                                unlockedAt = it.unlockedAt,
-                                completedAt = it.completedAt
+                try {
+                    db.withTransaction {
+                        if (migrated.tags.isNotEmpty()) {
+                            entryDao.upsertTags(migrated.tags.map { TagEntity(it.id, it.name, it.colorHex, it.isBuiltIn) })
+                        }
+                        for (e in migrated.entries) {
+                            entryDao.upsertEntry(
+                                PulseEntryEntity(e.id, e.timestampMillis, e.durationMinutes, e.intensityScore, e.moodRating, e.energyLevel, e.contextType, e.notes, e.createdAt, e.updatedAt)
+                            )
+                            entryDao.deleteTagsForEntry(e.id)
+                            if (e.tagIds.isNotEmpty()) {
+                                entryDao.insertEntryTagRefs(e.tagIds.map { EntryTagCrossRef(e.id, it) })
+                            }
+                        }
+                        if (ingestedPhotos.isNotEmpty()) {
+                            entryDao.insertPhotos(ingestedPhotos)
+                        }
+                        for (s in migrated.edgeSessions) {
+                            edgeDao.upsertSession(
+                                EdgeSessionEntity(
+                                    s.id, s.entryId, s.mode, s.protocolType, s.tempoPattern,
+                                    s.programLevelId, s.routineTemplateId, s.startedAt, s.endedAt,
+                                    s.edgeCount, s.closeCallCount, s.avgTimeToEdgeSec, s.avgRecoverySec,
+                                    s.controlScore, s.finishOutcome, s.oddsAtStart, s.oddsHidden,
+                                    s.focusScore, s.distractionLevel, s.techniqueLabel, s.coachTakeaway,
+                                    false, null
+                                )
                             )
                         }
-                    )
-                }
-                if (migrated.achievements.isNotEmpty()) {
-                    edgeDao.upsertAchievements(
-                        migrated.achievements.map {
-                            AchievementEntity(it.id, it.title, it.description, it.unlockedAt)
+                        val sessionIdsToReplaceEvents = (
+                            migrated.edgeSessions.map { it.id } + migrated.edgeEvents.map { it.sessionId }
+                        ).toSet()
+                        sessionIdsToReplaceEvents.forEach { sid ->
+                            edgeDao.deleteEventsForSession(sid)
                         }
-                    )
-                }
-                if (migrated.routines.isNotEmpty()) {
-                    migrated.routines.forEach { edgeDao.upsertRoutine(RoutineTemplateEntity(it.id, it.name, it.description, it.blocksJson, it.isPinned, it.isFavorite, it.createdAt)) }
-                }
-                if (migrated.kegelSessions.isNotEmpty()) {
-                    migrated.kegelSessions.forEach { edgeDao.insertKegelSession(KegelSessionEntity(it.id, it.routineName, it.startedAt, it.durationSec, it.completedReps)) }
-                }
-                if (migrated.challenges.isNotEmpty()) {
-                    val existingChallenges = edgeDao.getAllChallengesOnce().associateBy { it.id }
-                    migrated.challenges.forEach { c ->
-                        val prev = existingChallenges[c.id]
-                        edgeDao.upsertChallenge(
-                            ChallengeEntity(
-                                id = c.id,
-                                title = c.title,
-                                description = c.description,
-                                rulesJson = c.rulesJson,
-                                isPartnerControlled = c.isPartnerControlled,
-                                partnerPinSaltB64 = c.partnerPinSaltB64 ?: prev?.partnerPinSaltB64,
-                                partnerPinHashB64 = c.partnerPinHashB64 ?: prev?.partnerPinHashB64,
-                                startedAt = c.startedAt,
-                                targetDays = c.targetDays,
-                                completedSessions = c.completedSessions,
-                                targetSessions = c.targetSessions,
-                                currentOdds = c.currentOdds,
-                                lastFinishAllowedAt = c.lastFinishAllowedAt,
-                                status = c.status
+                        if (migrated.edgeEvents.isNotEmpty()) {
+                            edgeDao.insertEvents(migrated.edgeEvents.map { EdgeEventEntity(sessionId = it.sessionId, type = it.type, elapsedMillis = it.elapsedMillis, arousalLevel = it.arousalLevel, payload = it.payload) })
+                        }
+                        if (migrated.cards.isNotEmpty()) {
+                            edgeDao.upsertCards(migrated.cards.map { ChallengeCardEntity(it.id, it.title, it.instructionText, it.phaseSpecJson, it.isBuiltIn, it.isEnabled) })
+                        }
+                        if (migrated.programs.isNotEmpty()) {
+                            edgeDao.upsertPrograms(
+                                migrated.programs.map {
+                                    ProgramProgressEntity(
+                                        levelId = it.levelId,
+                                        programName = it.programName,
+                                        levelOrder = it.levelOrder,
+                                        goalSummary = it.goalSummary,
+                                        targetEdges = it.targetEdges,
+                                        targetDurationMin = it.targetDurationMin,
+                                        maxRecoverySec = it.maxRecoverySec,
+                                        isUnlocked = it.isUnlocked,
+                                        isCompleted = it.isCompleted,
+                                        unlockedAt = it.unlockedAt,
+                                        completedAt = it.completedAt
+                                    )
+                                }
                             )
-                        )
+                        }
+                        if (migrated.achievements.isNotEmpty()) {
+                            edgeDao.upsertAchievements(
+                                migrated.achievements.map {
+                                    AchievementEntity(it.id, it.title, it.description, it.unlockedAt)
+                                }
+                            )
+                        }
+                        if (migrated.routines.isNotEmpty()) {
+                            migrated.routines.forEach { edgeDao.upsertRoutine(RoutineTemplateEntity(it.id, it.name, it.description, it.blocksJson, it.isPinned, it.isFavorite, it.createdAt)) }
+                        }
+                        if (migrated.kegelSessions.isNotEmpty()) {
+                            migrated.kegelSessions.forEach { edgeDao.insertKegelSession(KegelSessionEntity(it.id, it.routineName, it.startedAt, it.durationSec, it.completedReps)) }
+                        }
+                        if (migrated.challenges.isNotEmpty()) {
+                            val existingChallenges = edgeDao.getAllChallengesOnce().associateBy { it.id }
+                            migrated.challenges.forEach { c ->
+                                val prev = existingChallenges[c.id]
+                                edgeDao.upsertChallenge(
+                                    ChallengeEntity(
+                                        id = c.id,
+                                        title = c.title,
+                                        description = c.description,
+                                        rulesJson = c.rulesJson,
+                                        isPartnerControlled = c.isPartnerControlled,
+                                        partnerPinSaltB64 = c.partnerPinSaltB64 ?: prev?.partnerPinSaltB64,
+                                        partnerPinHashB64 = c.partnerPinHashB64 ?: prev?.partnerPinHashB64,
+                                        startedAt = c.startedAt,
+                                        targetDays = c.targetDays,
+                                        completedSessions = c.completedSessions,
+                                        targetSessions = c.targetSessions,
+                                        currentOdds = c.currentOdds,
+                                        lastFinishAllowedAt = c.lastFinishAllowedAt,
+                                        status = c.status
+                                    )
+                                )
+                            }
+                        }
                     }
+                } catch (e: Exception) {
+                    ingestedPhotos.forEach { photoVault.deleteEncryptedFiles(it) }
+                    throw e
                 }
 
                 repository.rebuildRollupsAndCoach()
@@ -528,6 +540,8 @@ class PulseVaultArchiveService(
                     sourceSchemaVersion = parsed.schemaVersion
                 )
             }
+        } catch (_: AEADBadTagException) {
+            throw IllegalArgumentException("Incorrect archive password or corrupted file")
         } finally {
             pwBytes.fill(0)
             streamKey?.fill(0)
@@ -592,6 +606,8 @@ class PulseVaultArchiveService(
 
             val plain = try {
                 CryptoPrimitives.aesGcmDecrypt(key, iv, ct, MAGIC_ROUTINE + salt)
+            } catch (_: AEADBadTagException) {
+                throw IllegalArgumentException("Incorrect routine password or corrupted file")
             } finally {
                 key.fill(0)
             }
