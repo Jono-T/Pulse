@@ -1,5 +1,8 @@
 package com.example.ui.edge
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -56,8 +59,10 @@ fun EdgeModeHubScreen(
     onStartChallenge: (String, String, Int, Int, Int, String?) -> Unit,
     onEndChallengeWithPin: (ChallengeEntity, String?, (Boolean, String) -> Unit) -> Unit
 ) {
-    var subTab by remember { mutableIntStateOf(0) }
+    var subTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
+    // Back from an inner tab returns to Train before leaving Edge Mode.
+    BackHandler(enabled = subTab != 0) { subTab = 0 }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScrollableTabRow(selectedTabIndex = subTab, edgePadding = 12.dp) {

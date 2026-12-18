@@ -1,5 +1,6 @@
 package com.example.ui.edge
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -110,7 +111,45 @@ fun ActiveSessionScreen(
         }
     }
 
-    if (state.phase == SessionPhase.COMPLETE) {
+    // Back never silently ends a session: during a session it pauses and asks; on the review
+    // screen it closes only once the result is saved or discarded.
+    val isComplete = state.phase == SessionPhase.COMPLETE
+    var showLeavePrompt by remember { mutableStateOf(false) }
+    var pausedByBack by remember { mutableStateOf(false) }
+    BackHandler {
+        if (isComplete) {
+            if (!awaitingPostSave) onCloseFinished()
+        } else {
+            if (state.phase != SessionPhase.PAUSED) {
+                onPause()
+                pausedByBack = true
+            }
+            showLeavePrompt = true
+        }
+    }
+    if (showLeavePrompt && !isComplete) {
+        AlertDialog(
+            onDismissRequest = { showLeavePrompt = false },
+            title = { Text("Leave this session?") },
+            text = { Text("The session is paused. End it now to review and save it, or keep going.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLeavePrompt = false
+                    pausedByBack = false
+                    onStop()
+                }) { Text("End session") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showLeavePrompt = false
+                    if (pausedByBack) onResume()
+                    pausedByBack = false
+                }) { Text("Keep going") }
+            }
+        )
+    }
+
+    if (isComplete) {
         PostSessionReviewScreen(
             state = state,
             awaitingSave = awaitingPostSave,
