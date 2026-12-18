@@ -70,3 +70,24 @@ class AnalysisFileTest {
         assertEquals("tease", back.pace[0].note)
     }
 }
+
+class PacingCsvTest {
+    @Test
+    fun parsesPacingCsvWithHeaderBpmAndQuotes() {
+        val csv = "start,end,phase,intensity,note\n0:00,0:45,build,0.3,slow tease\n0:45,1:00,rest,0,\"told to stop, now\"\n1:00,1:30,build,150,faster\n1:30,1:45,hold,,\n"
+        val a = (AnalysisFile.parse(csv, 120_000) as AnalysisFile.Result.Ok).analysis
+        assertEquals(listOf("build", "rest", "build", "hold"), a.pace.map { it.phase })
+        assertEquals("told to stop, now", a.pace[1].note)
+        assertEquals(1f, a.pace[2].intensity)
+        assertEquals(0.4f, a.pace[3].intensity)
+        assertTrue(a.transcript.isEmpty())
+        assertTrue(a.warnings.isEmpty())
+    }
+
+    @Test
+    fun semicolonsWorkAndJunkIsRejected() {
+        val a = (AnalysisFile.parse("0:00;0:30;build;0.5", 60_000) as AnalysisFile.Result.Ok).analysis
+        assertEquals(30_000L, a.pace.single().end_ms)
+        assertTrue(AnalysisFile.parse("just some words", 60_000) is AnalysisFile.Result.Error)
+    }
+}

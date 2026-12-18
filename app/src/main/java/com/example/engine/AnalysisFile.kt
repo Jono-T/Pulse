@@ -60,7 +60,11 @@ object AnalysisFile {
         val body = text.removePrefix("\uFEFF").trim()
             .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         if (body.isEmpty()) return Result.Error("The file is empty.")
-        return if (body.startsWith("{")) parseJson(body, durationMillis) else parseSubtitles(body, durationMillis)
+        return when {
+            body.startsWith("{") -> parseJson(body, durationMillis)
+            "-->" in body -> parseSubtitles(body, durationMillis)
+            else -> parseCsv(body, durationMillis)
+        }
     }
 
     private fun parseJson(body: String, durationMillis: Long): Result {
@@ -136,6 +140,58 @@ object AnalysisFile {
         }
         if (out.isEmpty()) return Result.Error("That file isn't Pulse JSON, .srt or .vtt.")
         return Result.Ok(Imported(null, out.sortedBy { it.startMillis }, emptyList(), emptyList()))
+    }
+
+    /**
+     * Pacing as a spreadsheet (CSV), one part per row: `start,end,phase,intensity,note`.
+     * A header row is optional. The 4th column is intensity 0 to 1, or bpm if it's above 1.
+     * Example row: `0:45,1:00,rest,0,told to stop`
+     */
+    private fun parseCsv(body: String, durationMillis: Long): Result {
+        val warnings = mutableListOf<String>()
+        val raw = mutableListOf<AiPaceSegment>()
+        body.lines().forEachIndexed { i, line ->
+            if (line.isBlank() || line.trimStart().startsWith("#")) return@forEachIndexed
+            val cols = splitCsv(line)
+            val start = cols.getOrNull(0)?.let { clock(it) }
+            val end = cols.getOrNull(1)?.let { clock(it) }
+            if (start == null || end == null) {
+                if (i > 0 || cols.firstOrNull()?.any { it.isDigit() } == true) warnings += "Row ${i + 1} doesn't start with two times, so it was skipped."
+                return@forEachIndexed
+            }
+            if (end <= start) { warnings += "Row ${i + 1} ends before it starts."; return@forEachIndexed }
+            val phase = cols.getOrNull(2)?.ifBlank { null } ?: "build"
+            val v = cols.getOrNull(3)?.toDoubleOrNull()
+            val intensity = when {
+                v == null -> 0.4f
+                v > 1.0 -> ((v - AudioSyncPlanner.MIN_STROKE_BPM) / (AudioSyncPlanner.MAX_STROKE_BPM - AudioSyncPlanner.MIN_STROKE_BPM)).toFloat()
+                else -> v.toFloat()
+            }
+            raw += AiPaceSegment(start, end, phase, intensity.coerceIn(0f, 1f), cols.getOrNull(4).orEmpty())
+        }
+        val pace = AiPacePlan.normalize(raw, durationMillis)
+        if (raw.size > pace.size) warnings += "${raw.size - pace.size} row(s) were shorter than 2 seconds, overlapped, or ran past the end, and were skipped."
+        if (pace.isEmpty()) return Result.Error("That file isn't Pulse JSON, a pacing CSV, .srt or .vtt.")
+        return Result.Ok(Imported(null, emptyList(), pace, warnings))
+    }
+
+    private fun splitCsv(line: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var quoted = false
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            when {
+                c == '"' && quoted && line.getOrNull(i + 1) == '"' -> { cur.append('"'); i++ }
+                c == '"' -> quoted = !quoted
+                (c == ',' || c == ';' || c == '\t') && !quoted -> { out += cur.toString().trim(); cur.clear() }
+                else -> cur.append(c)
+            }
+            i++
+        }
+        out += cur.toString().trim()
+        return out
     }
 
     private fun time(el: JsonElement?): Long? {
