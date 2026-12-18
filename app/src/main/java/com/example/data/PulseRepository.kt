@@ -27,6 +27,7 @@ class PulseRepository(
 
     suspend fun ensureSeeded(): PulseDatabase {
         val db = dbManager.getOrOpenDatabase()
+        if (dbManager.seededForCurrentOpen) return db
         val entryDao = db.entryDao()
         val edgeDao = db.edgeDao()
         val settingsDao = db.settingsAndRollupDao()
@@ -57,6 +58,7 @@ class PulseRepository(
         if (allQuests.none { it.weekKey == wk }) {
             edgeDao.upsertQuests(SeedData.starterQuests(wk))
         }
+        dbManager.markSeeded()
         return db
     }
 
@@ -87,8 +89,8 @@ class PulseRepository(
     ) {
         val db = ensureSeeded()
         val dao = db.entryDao()
-        val isNew = dao.getEntryDetailsOnce(entry.id) == null
         db.withTransaction {
+            val previous = dao.getEntryById(entry.id)
             dao.upsertEntry(entry)
             dao.deleteTagsForEntry(entry.id)
             if (tagIds.isNotEmpty()) {
@@ -99,32 +101,60 @@ class PulseRepository(
             }
             removedPhotos.forEach { dao.deletePhotoById(it.id) }
 
-            if (isNew && entry.contextType != "EDGE_SESSION") {
-                val dayKey = SeedData.currentDayKey(entry.timestampMillis)
-                val prev = db.settingsAndRollupDao().getDailyRollup(dayKey)
-                val updated = if (prev == null) {
-                    DailyRollupEntity(dayKey, 1, 0, 0, 0, 0f, 0)
-                } else {
-                    prev.copy(entryCount = prev.entryCount + 1)
-                }
-                db.settingsAndRollupDao().upsertDailyRollup(updated)
+            // Keep the daily rollup exact when an entry is created, re-dated or re-classified.
+            val rollupDao = db.settingsAndRollupDao()
+            RollupMath.entryCountDeltas(previous?.rollupKey(), entry.rollupKey()).forEach { (dayKey, delta) ->
+                val updated = applyEntryDelta(rollupDao.getDailyRollup(dayKey), dayKey, delta)
+                if (updated != null) rollupDao.upsertDailyRollup(updated)
             }
         }
         removedPhotos.forEach { photoVault.deleteEncryptedFiles(it) }
+        if (removedPhotos.isNotEmpty()) dbManager.checkpointWalTruncate()
     }
 
+    /**
+     * Deletes an entry and crypto-shreds its photos: the per-photo data keys live only in the
+     * deleted rows, so the encrypted files become unrecoverable even before they're unlinked.
+     * Edge sessions/events linked to the entry go too, and rollups are corrected.
+     */
     suspend fun deleteEntryAndCryptoShredPhotos(entryId: String) {
         val db = ensureSeeded()
         val dao = db.entryDao()
+        val edgeDao = db.edgeDao()
         val photos = dao.getPhotosForEntry(entryId)
+        var removedEdgeSession = false
         db.withTransaction {
+            val entry = dao.getEntryById(entryId)
+            val sessions = edgeDao.getSessionsForEntry(entryId)
+            sessions.forEach { edgeDao.deleteEventsForSession(it.id) }
+            edgeDao.deleteSessionsForEntry(entryId)
+            removedEdgeSession = sessions.any { !it.isCheckpointedActive }
             dao.deletePhotosForEntry(entryId)
             dao.deleteTagsForEntry(entryId)
             dao.deleteEntryById(entryId)
+
+            val key = entry?.rollupKey()
+            if (key != null) {
+                val rollupDao = db.settingsAndRollupDao()
+                val updated = applyEntryDelta(rollupDao.getDailyRollup(key), key, -1)
+                if (updated != null) rollupDao.upsertDailyRollup(updated)
+            }
         }
         photos.forEach { photoVault.deleteEncryptedFiles(it) }
+        // Session rollups (averages, histogram, technique stats) can't be un-averaged exactly;
+        // deleting a session is rare, so rebuild them from source in that case only.
+        if (removedEdgeSession) rebuildRollupsAndCoach()
         dbManager.checkpointWalTruncate()
     }
+
+    private fun applyEntryDelta(previous: DailyRollupEntity?, dayKey: String, delta: Int): DailyRollupEntity? {
+        val count = RollupMath.nextEntryCount(previous?.entryCount, delta) ?: return null
+        return previous?.copy(entryCount = count) ?: DailyRollupEntity(dayKey, count, 0, 0, 0, 0f, 0)
+    }
+
+    /** Day bucket a plain journal entry counts toward, or null for Edge-session entries. */
+    private fun PulseEntryEntity.rollupKey(): String? =
+        if (contextType == "EDGE_SESSION") null else SeedData.currentDayKey(timestampMillis)
 
     suspend fun createCustomTag(name: String, colorHex: String = "#2DD4BF"): TagEntity {
         val db = ensureSeeded()
@@ -354,8 +384,10 @@ class PulseRepository(
             val updatedTech = if (prevTech == null) {
                 TechniqueStatsEntity(techKey, techLabel, 1, summary.controlScore.toFloat())
             } else {
-                val n = prevTech.sessionCount + 1
-                prevTech.copy(sessionCount = n, avgControlScore = ((prevTech.avgControlScore * prevTech.sessionCount) + summary.controlScore) / n)
+                prevTech.copy(
+                    sessionCount = prevTech.sessionCount + 1,
+                    avgControlScore = RollupMath.runningMean(prevTech.avgControlScore, prevTech.sessionCount, summary.controlScore.toFloat())
+                )
             }
             rollupDao.upsertTechniqueStat(updatedTech)
 
@@ -383,7 +415,7 @@ class PulseRepository(
 
             // Achievements & Quests
             unlockAchievement(edgeDao, "ach_first_session", now)
-            val highControlCount = edgeDao.getAllSessionsOnce().count { !it.isCheckpointedActive && it.controlScore >= 80 }
+            val highControlCount = edgeDao.countCompletedSessionsWithControlAtLeast(80)
             if (highControlCount >= 10) unlockAchievement(edgeDao, "ach_perfect_hold_10", now)
 
             val quests = edgeDao.getAllQuestsOnce().filter { it.weekKey == weekKey && it.completedAt == null }
@@ -443,17 +475,6 @@ class PulseRepository(
                 edgeDao.upsertQuests(updated)
             }
         }
-    }
-
-    suspend fun rotateMasterKeyData(oldMaster: ByteArray, newMaster: ByteArray) {
-        val db = ensureSeeded()
-        val entryDao = db.entryDao()
-        val photos = entryDao.getAllPhotosOnce()
-        val rewrapped = photoVault.rewrapAllPhotosForMasterRotation(photos, oldMaster, newMaster)
-        db.withTransaction {
-            if (rewrapped.isNotEmpty()) entryDao.insertPhotos(rewrapped)
-        }
-        dbManager.rekeyDatabase(newMaster)
     }
 
     private suspend fun unlockAchievement(edgeDao: EdgeDao, id: String, now: Long) {

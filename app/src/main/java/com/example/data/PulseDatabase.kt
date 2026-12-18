@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import com.example.security.CryptoPrimitives
 import com.example.security.KeyHierarchySession
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,6 +42,11 @@ abstract class PulseDatabase : RoomDatabase() {
     abstract fun settingsAndRollupDao(): SettingsAndRollupDao
 }
 
+/**
+ * Opens the SQLCipher database lazily after unlock with a raw 256-bit key (no PBKDF2) and closes
+ * it on lock after a `wal_checkpoint(TRUNCATE)`, so no plaintext-adjacent WAL frames outlive
+ * the session.
+ */
 class PulseDatabaseManager(
     private val context: Context,
     private val keySession: KeyHierarchySession
@@ -51,6 +55,11 @@ class PulseDatabaseManager(
     @Volatile
     private var dbInstance: PulseDatabase? = null
 
+    /** Default rows are seeded at most once per open (i.e. once per unlock), not on every call. */
+    @Volatile
+    var seededForCurrentOpen: Boolean = false
+        private set
+
     init {
         System.loadLibrary("sqlcipher")
         keySession.registerLockCallback {
@@ -58,27 +67,28 @@ class PulseDatabaseManager(
         }
     }
 
+    fun markSeeded() {
+        seededForCurrentOpen = true
+    }
+
     suspend fun getOrOpenDatabase(): PulseDatabase {
         dbInstance?.let { if (it.isOpen) return it }
         return mutex.withLock {
             dbInstance?.let { if (it.isOpen) return@withLock it }
             val rawKey = keySession.deriveDbRawHexKeyBytes()
-            val hook = object : SQLiteDatabaseHook {
-                override fun preKey(connection: SQLiteConnection) {}
-                override fun postKey(connection: SQLiteConnection) {
-                    connection.executeForString("PRAGMA journal_mode = WAL;", null, null)
-                    connection.execute("PRAGMA synchronous = NORMAL;", null, null)
-                    connection.execute("PRAGMA secure_delete = FAST;", null, null)
-                }
+            val factory = SupportOpenHelperFactory(rawKey, PerformancePragmas, true)
+            val db = try {
+                Room.databaseBuilder(context, PulseDatabase::class.java, DB_NAME)
+                    .openHelperFactory(factory)
+                    // Keep Room's journal mode in step with the WAL pragma set in postKey.
+                    .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+                    .fallbackToDestructiveMigration(false)
+                    .build()
+                    .also { it.openHelper.writableDatabase }
+            } finally {
+                rawKey.fill(0)
             }
-            val factory = SupportOpenHelperFactory(rawKey, hook, true)
-            val db = Room.databaseBuilder(context, PulseDatabase::class.java, "pulse_vault.db")
-                .openHelperFactory(factory)
-                .fallbackToDestructiveMigration(false)
-                .build()
-            // Trigger open & seed defaults if first open
-            db.openHelper.writableDatabase
-            rawKey.fill(0)
+            seededForCurrentOpen = false
             dbInstance = db
             db
         }
@@ -94,6 +104,10 @@ class PulseDatabaseManager(
         }.getOrDefault("Active")
     }
 
+    /**
+     * Normally checkpoints run only on lock. Deletions call this too so removed rows don't
+     * linger in the WAL until the next lock.
+     */
     fun checkpointWalTruncate() {
         val db = dbInstance ?: return
         if (!db.isOpen) return
@@ -104,35 +118,37 @@ class PulseDatabaseManager(
         }
     }
 
-    suspend fun rekeyDatabase(newMasterKey: ByteArray) {
-        val db = getOrOpenDatabase()
-        val derived = CryptoPrimitives.hkdfSha256(
-            ikm = newMasterKey,
-            salt = "pulse-db-salt".toByteArray(),
-            info = "pulse-sqlcipher-db-v1".toByteArray(),
-            length = 32
-        )
-        val rawHex = CryptoPrimitives.toRawSqlCipherKeyBytes(derived)
-        try {
-            val hexStr = String(rawHex, Charsets.US_ASCII)
-            db.openHelper.writableDatabase.query("PRAGMA rekey = $hexStr;").use { it.moveToFirst() }
-            checkpointWalTruncate()
-        } finally {
-            derived.fill(0)
-            rawHex.fill(0)
-        }
-    }
-
     fun isOpen(): Boolean = dbInstance?.isOpen == true
 
     fun closeOnLockSync() {
         val db = dbInstance ?: return
         dbInstance = null
+        seededForCurrentOpen = false
         runCatching {
             if (db.isOpen) {
                 db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE);").use { it.moveToFirst() }
                 db.close()
             }
         }
+    }
+
+    companion object {
+        const val DB_NAME = "pulse_vault.db"
+    }
+}
+
+/**
+ * Per-connection pragmas applied right after the key: WAL + synchronous=NORMAL avoid an fsync per
+ * transaction, secure_delete=FAST zeroes freed pages that live in the WAL/btree without full-page
+ * rewrites, and cipher_memory_security stays OFF (it locks and wipes every SQLCipher allocation,
+ * a large CPU cost; key buffers are zeroed by Pulse itself).
+ */
+private object PerformancePragmas : SQLiteDatabaseHook {
+    override fun preKey(connection: SQLiteConnection) {}
+    override fun postKey(connection: SQLiteConnection) {
+        connection.execute("PRAGMA cipher_memory_security = OFF;", null, null)
+        connection.executeForString("PRAGMA journal_mode = WAL;", null, null)
+        connection.execute("PRAGMA synchronous = NORMAL;", null, null)
+        connection.execute("PRAGMA secure_delete = FAST;", null, null)
     }
 }

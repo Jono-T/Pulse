@@ -9,7 +9,6 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.data.PhotoAttachmentEntity
-import com.example.security.CryptoPrimitives
 import com.example.security.KeyHierarchySession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,20 +24,24 @@ class PhotoVaultManager(
     private val vaultDir: File
         get() = File(context.filesDir, "vault_photos").apply { mkdirs() }
 
-    private val bitmapCache = object : LruCache<String, ImageBitmap>(16 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int {
-            return ((value.width * value.height * 4) / 1024).coerceAtLeast(1)
-        }
+    /**
+     * Decoded ~256 px thumbnails only (about 256 KiB each), sized in KiB and evicted on lock.
+     * Full-size images are decoded on demand and never cached, so one large photo can't flush
+     * the History thumbnails.
+     */
+    private val thumbnailCache = object : LruCache<String, ImageBitmap>(THUMB_CACHE_KIB) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            ((value.width * value.height * 4) / 1024).coerceAtLeast(1)
     }
 
     init {
         keySession.registerLockCallback {
-            bitmapCache.evictAll()
+            thumbnailCache.evictAll()
         }
     }
 
     fun clearMemoryCache() {
-        bitmapCache.evictAll()
+        thumbnailCache.evictAll()
     }
 
     fun hasEncryptedFiles(photo: PhotoAttachmentEntity): Boolean =
@@ -46,7 +49,7 @@ class PhotoVaultManager(
             File(vaultDir, photo.encryptedThumbName).exists()
 
     suspend fun ingestFromUri(entryId: String, uri: Uri): PhotoAttachmentEntity = withContext(Dispatchers.IO) {
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        val rawBytes = context.contentResolver.openInputStream(uri)?.use { readCapped(it, MAX_SOURCE_BYTES) }
             ?: throw IllegalStateException("Unable to read selected image")
         try {
             ingestRawImageBytes(entryId, rawBytes)
@@ -73,7 +76,7 @@ class PhotoVaultManager(
             val srcH = boundsOpts.outHeight.coerceAtLeast(1)
 
             val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = calculateInSampleSize(srcW, srcH, 2048, 2048)
+                inSampleSize = calculateInSampleSize(srcW, srcH, FULL_EDGE_PX, FULL_EDGE_PX)
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
@@ -82,7 +85,7 @@ class PhotoVaultManager(
             val oriented = applyOrientation(decoded, orientation)
             if (oriented !== decoded) decoded.recycle()
 
-            val fullBitmap = scaleDownIfNeeded(oriented, 2048)
+            val fullBitmap = scaleDownIfNeeded(oriented, FULL_EDGE_PX)
             if (fullBitmap !== oriented) oriented.recycle()
 
             val fullOut = ByteArrayOutputStream()
@@ -91,7 +94,7 @@ class PhotoVaultManager(
             val finalW = fullBitmap.width
             val finalH = fullBitmap.height
 
-            val thumbBitmap = scaleDownIfNeeded(fullBitmap, 256)
+            val thumbBitmap = scaleDownIfNeeded(fullBitmap, THUMB_EDGE_PX)
             val thumbOut = ByteArrayOutputStream()
             thumbBitmap.compress(Bitmap.CompressFormat.JPEG, 80, thumbOut)
             val cleanThumbBytes = thumbOut.toByteArray()
@@ -102,26 +105,27 @@ class PhotoVaultManager(
             val fullFileName = "$photoId.enc"
             val thumbFileName = "thumb_$photoId.enc"
 
-            val photoDataKey = CryptoPrimitives.randomBytes(32)
+            // If the caller never persists the returned row (e.g. the composer is cancelled), the
+            // data key is never stored anywhere, so these files are already crypto-shredded.
+            val photoDataKey = PhotoCrypto.newDataKey()
             val wrapKey = keySession.derivePhotoWrapKeyCopy()
             try {
-                val fullAad = "$entryId:$photoId".toByteArray()
-                val thumbAad = "$entryId:$photoId:thumb".toByteArray()
-
-                val (fIv, fCt) = CryptoPrimitives.aesGcmEncrypt(photoDataKey, cleanFullBytes, fullAad)
-                File(vaultDir, fullFileName).writeBytes(fIv + fCt)
-
-                val (tIv, tCt) = CryptoPrimitives.aesGcmEncrypt(photoDataKey, cleanThumbBytes, thumbAad)
-                File(vaultDir, thumbFileName).writeBytes(tIv + tCt)
-
-                val (wIv, wCt) = CryptoPrimitives.aesGcmEncrypt(wrapKey, photoDataKey, fullAad)
+                PhotoCrypto.writeAtomically(
+                    File(vaultDir, fullFileName),
+                    PhotoCrypto.seal(photoDataKey, cleanFullBytes, PhotoCrypto.fullAad(entryId, photoId))
+                )
+                PhotoCrypto.writeAtomically(
+                    File(vaultDir, thumbFileName),
+                    PhotoCrypto.seal(photoDataKey, cleanThumbBytes, PhotoCrypto.thumbAad(entryId, photoId))
+                )
+                val wrappedDataKey = PhotoCrypto.wrapDataKey(wrapKey, photoDataKey, entryId, photoId)
 
                 PhotoAttachmentEntity(
                     id = photoId,
                     entryId = entryId,
                     encryptedFileName = fullFileName,
                     encryptedThumbName = thumbFileName,
-                    wrappedDataKey = wIv + wCt,
+                    wrappedDataKey = wrappedDataKey,
                     mimeType = "image/jpeg",
                     width = finalW,
                     height = finalH,
@@ -142,46 +146,38 @@ class PhotoVaultManager(
         wrappedDataKey: ByteArray
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         val cacheKey = "t:$photoId"
-        bitmapCache.get(cacheKey)?.let { return@withContext it }
+        thumbnailCache.get(cacheKey)?.let { return@withContext it }
 
         val file = File(vaultDir, thumbFileName)
         if (!file.exists()) return@withContext null
 
         val photoKey = unwrapPhotoKey(entryId, photoId, wrappedDataKey) ?: return@withContext null
-        try {
-            val blob = file.readBytes()
-            if (blob.size < 13) return@withContext null
-            val iv = blob.copyOfRange(0, 12)
-            val ct = blob.copyOfRange(12, blob.size)
-            val plain = CryptoPrimitives.aesGcmDecrypt(photoKey, iv, ct, "$entryId:$photoId:thumb".toByteArray())
-            try {
-                val bmp = BitmapFactory.decodeByteArray(plain, 0, plain.size) ?: return@withContext null
-                val img = bmp.asImageBitmap()
-                bitmapCache.put(cacheKey, img)
-                img
-            } finally {
-                plain.fill(0)
-            }
+        val opened: ByteArray? = try {
+            PhotoCrypto.open(photoKey, file.readBytes(), PhotoCrypto.thumbAad(entryId, photoId))
         } catch (_: Exception) {
             null
         } finally {
             photoKey.fill(0)
         }
+        val plain = opened ?: return@withContext null
+        try {
+            val bmp = BitmapFactory.decodeByteArray(plain, 0, plain.size) ?: return@withContext null
+            val img = bmp.asImageBitmap()
+            thumbnailCache.put(cacheKey, img)
+            img
+        } finally {
+            plain.fill(0)
+        }
     }
 
+    /** Decoded on demand for the detail view; intentionally not cached (see [thumbnailCache]). */
     suspend fun loadFullImage(photo: PhotoAttachmentEntity): ImageBitmap? = withContext(Dispatchers.IO) {
-        val cacheKey = "f:${photo.id}"
-        bitmapCache.get(cacheKey)?.let { return@withContext it }
-
         val plain = decryptFullImageBytes(photo) ?: return@withContext null
         try {
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = calculateInSampleSize(photo.width, photo.height, 1440, 1440)
             }
-            val bmp = BitmapFactory.decodeByteArray(plain, 0, plain.size, opts) ?: return@withContext null
-            val img = bmp.asImageBitmap()
-            bitmapCache.put(cacheKey, img)
-            img
+            BitmapFactory.decodeByteArray(plain, 0, plain.size, opts)?.asImageBitmap()
         } finally {
             plain.fill(0)
         }
@@ -192,11 +188,7 @@ class PhotoVaultManager(
         if (!file.exists()) return@withContext null
         val photoKey = unwrapPhotoKey(photo.entryId, photo.id, photo.wrappedDataKey) ?: return@withContext null
         try {
-            val blob = file.readBytes()
-            if (blob.size < 13) return@withContext null
-            val iv = blob.copyOfRange(0, 12)
-            val ct = blob.copyOfRange(12, blob.size)
-            CryptoPrimitives.aesGcmDecrypt(photoKey, iv, ct, "${photo.entryId}:${photo.id}".toByteArray())
+            PhotoCrypto.open(photoKey, file.readBytes(), PhotoCrypto.fullAad(photo.entryId, photo.id))
         } catch (_: Exception) {
             null
         } finally {
@@ -204,52 +196,37 @@ class PhotoVaultManager(
         }
     }
 
-    suspend fun rewrapAllPhotosForMasterRotation(
-        photos: List<PhotoAttachmentEntity>,
-        oldMasterKey: ByteArray,
-        newMasterKey: ByteArray
-    ): List<PhotoAttachmentEntity> = withContext(Dispatchers.IO) {
-        val oldWrap = CryptoPrimitives.hkdfSha256(oldMasterKey, "pulse-photo-wrap-salt".toByteArray(), "pulse-photo-wrap-v1".toByteArray(), 32)
-        val newWrap = CryptoPrimitives.hkdfSha256(newMasterKey, "pulse-photo-wrap-salt".toByteArray(), "pulse-photo-wrap-v1".toByteArray(), 32)
-        try {
-            photos.map { p ->
-                if (p.wrappedDataKey.size < 13) return@map p
-                val aad = "${p.entryId}:${p.id}".toByteArray()
-                val iv = p.wrappedDataKey.copyOfRange(0, 12)
-                val ct = p.wrappedDataKey.copyOfRange(12, p.wrappedDataKey.size)
-                val dataKey = CryptoPrimitives.aesGcmDecrypt(oldWrap, iv, ct, aad)
-                try {
-                    val (nIv, nCt) = CryptoPrimitives.aesGcmEncrypt(newWrap, dataKey, aad)
-                    p.copy(wrappedDataKey = nIv + nCt)
-                } finally {
-                    dataKey.fill(0)
-                }
-            }
-        } finally {
-            oldWrap.fill(0)
-            newWrap.fill(0)
-        }
-    }
-
     fun deleteEncryptedFiles(photo: PhotoAttachmentEntity) {
-        bitmapCache.remove("t:${photo.id}")
-        bitmapCache.remove("f:${photo.id}")
+        thumbnailCache.remove("t:${photo.id}")
         runCatching { File(vaultDir, photo.encryptedFileName).delete() }
         runCatching { File(vaultDir, photo.encryptedThumbName).delete() }
     }
 
     private fun unwrapPhotoKey(entryId: String, photoId: String, wrapped: ByteArray): ByteArray? {
-        if (wrapped.size < 13) return null
         val wrapKey = keySession.derivePhotoWrapKeyCopy()
         return try {
-            val iv = wrapped.copyOfRange(0, 12)
-            val ct = wrapped.copyOfRange(12, wrapped.size)
-            CryptoPrimitives.aesGcmDecrypt(wrapKey, iv, ct, "$entryId:$photoId".toByteArray())
-        } catch (_: Exception) {
-            null
+            PhotoCrypto.unwrapDataKey(wrapKey, wrapped, entryId, photoId)
         } finally {
             wrapKey.fill(0)
         }
+    }
+
+    private fun readCapped(input: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                buf.fill(0)
+                throw IllegalArgumentException("Image is larger than ${maxBytes / (1024 * 1024)} MB")
+            }
+            out.write(buf, 0, n)
+        }
+        buf.fill(0)
+        return out.toByteArray()
     }
 
     private fun calculateInSampleSize(width: Int, height: Int, reqW: Int, reqH: Int): Int {
@@ -262,6 +239,13 @@ class PhotoVaultManager(
             }
         }
         return inSampleSize
+    }
+
+    private companion object {
+        const val FULL_EDGE_PX = 2048
+        const val THUMB_EDGE_PX = 256
+        const val THUMB_CACHE_KIB = 16 * 1024
+        const val MAX_SOURCE_BYTES = 40 * 1024 * 1024
     }
 
     private fun scaleDownIfNeeded(bmp: Bitmap, maxEdge: Int): Bitmap {
