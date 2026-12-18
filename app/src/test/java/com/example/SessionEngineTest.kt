@@ -69,14 +69,15 @@ class SessionEngineTest {
             rounds = 2,
             protocol = ProtocolType.START_STOP
         )
-        engine.updateArousal(7)
         clock.advanceSeconds(40)
-        engine.recordEdge() // transitions into REST (30s)
+        // Reporting 7/10 while building ends the build: straight into the plan's REST (45s on Gentle).
+        engine.updateArousal(7)
         assertEquals(SessionPhase.REST, engine.currentState.phase)
+        assertEquals(45_000L, engine.currentState.phaseDurationMillis)
 
-        // Advance past 30s rest while arousal is still 6 -> should pause at arousal gate
+        // Advance past the rest while arousal is still 6 -> should pause at arousal gate
         engine.updateArousal(6)
-        clock.advanceSeconds(31)
+        clock.advanceSeconds(46)
         val gated = engine.advanceTime()
         assertEquals(SessionPhase.PAUSED, gated.phase)
         assertTrue(gated.isAwaitingArousalGate)
@@ -121,7 +122,8 @@ class SessionEngineTest {
             recentControlScores = listOf(82, 86, 88)
         )
         assertEquals(110, coach.medianTimeToEdgeSec)
-        assertEquals(37, coach.medianRecoverySec)
+        // Recency-weighted: the newest (40s) counts most, pulling the middle up from 37s.
+        assertEquals(40, coach.medianRecoverySec)
         // avgScore ~85.3 -> 0.85 * 110 = 93.5 -> 94s
         assertEquals(94, coach.suggestedBuildSec)
     }
@@ -179,12 +181,12 @@ class SessionEngineTest {
             protocol = ProtocolType.START_STOP
         )
         clock.advanceSeconds(40)
-        engine.recordEdge()
-        clock.advanceSeconds(31)
+        engine.recordEdge() // into the plan's 45s Gentle rest
+        clock.advanceSeconds(46)
         engine.advanceTime()
         val done = engine.stopAndEvaluateDecision()
 
-        assertEquals(31, done.summary!!.avgRecoverySec)
+        assertEquals(46, done.summary!!.avgRecoverySec)
     }
 
     @Test

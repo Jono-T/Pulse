@@ -61,6 +61,9 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private val _metronomeEnabled = MutableStateFlow(sessionPrefs.getBoolean(PREF_CLICK, false))
     val metronomeEnabled: StateFlow<Boolean> = _metronomeEnabled.asStateFlow()
 
+    private val _arousalPace = MutableStateFlow(sessionPrefs.getBoolean(PREF_AROUSAL_PACE, true))
+    val arousalPace: StateFlow<Boolean> = _arousalPace.asStateFlow()
+
     private val _hapticsMode = MutableStateFlow(com.example.media.HapticsMode.fromName(sessionPrefs.getString(PREF_HAPTICS, null)))
     val hapticsMode: StateFlow<com.example.media.HapticsMode> = _hapticsMode.asStateFlow()
 
@@ -723,6 +726,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         if (!isAudioSyncActive()) _isAudioSyncSession.value = false
         cueController.hapticsMode = _hapticsMode.value
         cueController.metronomeEnabled = _metronomeEnabled.value
+        engine.arousalResponsive = _arousalPace.value
         lastWrittenCheckpoint = null
         publish(st, force = true)
         _isSessionScreenOpen.value = true
@@ -974,6 +978,12 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         _metronomeEnabled.value = enabled
         cueController.metronomeEnabled = enabled
         sessionPrefs.edit().putBoolean(PREF_CLICK, enabled).apply()
+    }
+
+    fun setArousalPace(enabled: Boolean) {
+        _arousalPace.value = enabled
+        engine.arousalResponsive = enabled
+        sessionPrefs.edit().putBoolean(PREF_AROUSAL_PACE, enabled).apply()
     }
 
     fun setHapticsMode(mode: com.example.media.HapticsMode) {
@@ -1271,5 +1281,6 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         const val PREF_CLICK = "pace_click"
         const val PREF_HAPTICS = "haptics_mode"
         const val PREF_EDGE_REST = "tap_rest_sec"
+        const val PREF_AROUSAL_PACE = "pace_follows_level"
     }
 }

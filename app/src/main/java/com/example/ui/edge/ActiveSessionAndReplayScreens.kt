@@ -96,7 +96,9 @@ fun ActiveSessionScreen(
     onSeekAudio: (Long) -> Unit = {},
     onSkipAudio: (Long) -> Unit = {},
     onSetEdgeRest: (Int) -> Unit = {},
-    onSetHapticsMode: (com.example.media.HapticsMode) -> Unit = {}
+    onSetHapticsMode: (com.example.media.HapticsMode) -> Unit = {},
+    arousalPace: Boolean = true,
+    onSetArousalPace: (Boolean) -> Unit = {}
 ) {
     val view = LocalView.current
     val activity = LocalActivity.current
@@ -465,7 +467,9 @@ fun ActiveSessionScreen(
                         onSetHapticsMode = onSetHapticsMode,
                         onToggleSpeakerOverride = onToggleSpeakerOverride,
                         onSetAmbient = onSetAmbient,
-                        onSetEdgeRest = onSetEdgeRest
+                        onSetEdgeRest = onSetEdgeRest,
+                        arousalPace = arousalPace,
+                        onSetArousalPace = onSetArousalPace
                     )
                 }
             }
@@ -542,7 +546,9 @@ private fun SessionOptionsSheet(
     onSetHapticsMode: (com.example.media.HapticsMode) -> Unit,
     onToggleSpeakerOverride: (Boolean) -> Unit,
     onSetAmbient: (AmbientSoundType) -> Unit,
-    onSetEdgeRest: (Int) -> Unit
+    onSetEdgeRest: (Int) -> Unit,
+    arousalPace: Boolean,
+    onSetArousalPace: (Boolean) -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -571,6 +577,16 @@ private fun SessionOptionsSheet(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            if (!isAudioSyncSession) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                Text("Pace", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                OptionSwitchRow(
+                    "Pace follows arousal",
+                    "Eases off as your level climbs, picks up a little when you're low",
+                    arousalPace
+                ) { onSetArousalPace(it) }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
