@@ -29,6 +29,10 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     private val _sessionState = MutableStateFlow(SessionLiveState())
     val sessionState: StateFlow<SessionLiveState> = _sessionState.asStateFlow()
 
+    /** The phases after the current one, for the session screen's "up next" strip. */
+    private val _upcomingPhases = MutableStateFlow<List<com.example.engine.UpcomingPhase>>(emptyList())
+    val upcomingPhases: StateFlow<List<com.example.engine.UpcomingPhase>> = _upcomingPhases.asStateFlow()
+
     // Isolated 1-second timer state so fast clock ticks don't recompose complex panels
     private val _visibleElapsedSec = MutableStateFlow(0L)
     val visibleElapsedSec: StateFlow<Long> = _visibleElapsedSec.asStateFlow()
@@ -915,6 +919,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         _visibleElapsedSec.value = st.totalActiveMillis / 1000L
         if (_isAudioSyncSession.value) _audioPositionSec.value = engine.timelinePositionMillis() / 1000L
         _visiblePhaseRemSec.value = st.phaseRemainingMillis / 1000L
+        _upcomingPhases.value = engine.upcomingPhases()
         liveTempoBpm = if (st.phase == SessionPhase.BUILD) st.currentBpm else 0
         val key = SessionTicker.layoutKey(st)
         if (force || st.phase == SessionPhase.COMPLETE || key != lastLayoutKey) {

@@ -318,6 +318,7 @@ private fun PulseUnlockedApp(
     val edgeRestSec by edgeVm.edgeRestSec.collectAsStateWithLifecycle()
     val orgasmConfig by edgeVm.orgasmConfig.collectAsStateWithLifecycle()
     val linkedAudioPausedForRest by edgeVm.linkedAudioPausedForRest.collectAsStateWithLifecycle()
+    val upcomingPhases by edgeVm.upcomingPhases.collectAsStateWithLifecycle()
     val isAudioSyncSession by edgeVm.isAudioSyncSession.collectAsStateWithLifecycle()
     val audioPositionSec by edgeVm.audioPositionSec.collectAsStateWithLifecycle()
     val audioDurationMs by edgeVm.audioDurationMs.collectAsStateWithLifecycle()
@@ -423,7 +424,8 @@ private fun PulseUnlockedApp(
             onSetArousalPace = edgeVm::setArousalPace,
             linkedAudioPausedForRest = linkedAudioPausedForRest,
             onSkipToRelease = edgeVm::skipToRelease,
-            onNudgeTempo = edgeVm::nudgeTempoScale
+            onNudgeTempo = edgeVm::nudgeTempoScale,
+            upcomingPhases = upcomingPhases
         )
         return
     }

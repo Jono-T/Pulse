@@ -15,6 +15,48 @@ data class FlattenedStep(
     val isRelease: Boolean = false
 )
 
+/** The name a step is shown under: "Release" and "Peak hold" for Orgasm Mode's finish. */
+fun FlattenedStep.displayLabel(): String = when {
+    isRelease && tempoPattern == TempoPattern.CONSTANT -> "Peak hold"
+    isRelease -> "Release"
+    else -> when (phase) {
+        SessionPhase.BUILD -> "Build"
+        SessionPhase.HOLD -> "Hold"
+        SessionPhase.REST -> "Rest"
+        SessionPhase.SQUEEZE -> "Squeeze"
+        SessionPhase.BREATHE -> "Breathe"
+        SessionPhase.KEGEL -> "Kegel"
+        else -> phase.name.lowercase().replaceFirstChar(Char::titlecase)
+    }
+}
+
+/** One entry of the "up next" strip: a phase, the name it's shown under and how long it lasts. */
+data class UpcomingPhase(
+    val phase: SessionPhase,
+    val label: String,
+    val durationMillis: Long,
+    val isRelease: Boolean = false
+) {
+    companion object {
+        /** Merges back-to-back steps shown under the same name and keeps the first [max] entries. */
+        fun merge(steps: List<FlattenedStep>, max: Int): List<UpcomingPhase> {
+            if (max <= 0) return emptyList()
+            val out = mutableListOf<UpcomingPhase>()
+            for (st in steps) {
+                val label = st.displayLabel()
+                val last = out.lastOrNull()
+                if (last != null && last.phase == st.phase && last.label == label) {
+                    out[out.lastIndex] = last.copy(durationMillis = last.durationMillis + st.durationMillis)
+                } else {
+                    if (out.size == max) break
+                    out += UpcomingPhase(st.phase, label, st.durationMillis, st.isRelease)
+                }
+            }
+            return out
+        }
+    }
+}
+
 data class SessionLiveState(
     val sessionId: String = "",
     val entryId: String = "",
@@ -609,19 +651,7 @@ class SessionEngine(
         val idx = stepIndex.coerceIn(0, steps.lastIndex)
         val cur = steps[idx]
         val next = steps.getOrNull(idx + 1)
-        val nextLabel = next?.let {
-            if (it.isRelease && it.tempoPattern == TempoPattern.CONSTANT) "Peak hold"
-            else if (it.isRelease) "Release"
-            else when (it.phase) {
-                SessionPhase.BUILD -> "Build"
-                SessionPhase.HOLD -> "Hold"
-                SessionPhase.REST -> "Rest"
-                SessionPhase.SQUEEZE -> "Squeeze"
-                SessionPhase.BREATHE -> "Breathe"
-                SessionPhase.KEGEL -> "Kegel"
-                else -> it.phase.name.lowercase().replaceFirstChar(Char::titlecase)
-            }
-        }
+        val nextLabel = next?.displayLabel()
         val remMs = if (state.phase == SessionPhase.PAUSED) phaseRemainingBeforePause else state.phaseRemainingMillis
         val inSec = if (next != null) ((remMs + 999L) / 1000L).coerceAtLeast(0L) else 0L
         val releaseNow = isOrgasmRelease()
@@ -763,6 +793,13 @@ class SessionEngine(
 
     /** Total length of the step timeline: the track length in a Sync to audio session. */
     fun timelineDurationMillis(): Long = steps.sumOf { it.durationMillis }
+
+    /**
+     * The timed phases that come after the current one, for the session screen's "up next"
+     * strip. Back-to-back steps of the same phase (common in audio pacing) are merged into one.
+     */
+    fun upcomingPhases(max: Int = 4): List<UpcomingPhase> =
+        UpcomingPhase.merge(steps.drop(stepIndex + 1), max)
 
     /**
      * Jumps an audio-backed session to [targetMillis] on its step timeline, so the pace follows
