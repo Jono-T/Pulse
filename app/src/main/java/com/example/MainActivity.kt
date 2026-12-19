@@ -316,6 +316,8 @@ private fun PulseUnlockedApp(
     val hapticsMode by edgeVm.hapticsMode.collectAsStateWithLifecycle()
     val arousalPace by edgeVm.arousalPace.collectAsStateWithLifecycle()
     val edgeRestSec by edgeVm.edgeRestSec.collectAsStateWithLifecycle()
+    val orgasmConfig by edgeVm.orgasmConfig.collectAsStateWithLifecycle()
+    val linkedAudioPausedForRest by edgeVm.linkedAudioPausedForRest.collectAsStateWithLifecycle()
     val isAudioSyncSession by edgeVm.isAudioSyncSession.collectAsStateWithLifecycle()
     val audioPositionSec by edgeVm.audioPositionSec.collectAsStateWithLifecycle()
     val audioDurationMs by edgeVm.audioDurationMs.collectAsStateWithLifecycle()
@@ -418,7 +420,10 @@ private fun PulseUnlockedApp(
             onSetEdgeRest = edgeVm::setEdgeRest,
             onSetHapticsMode = edgeVm::setHapticsMode,
             arousalPace = arousalPace,
-            onSetArousalPace = edgeVm::setArousalPace
+            onSetArousalPace = edgeVm::setArousalPace,
+            linkedAudioPausedForRest = linkedAudioPausedForRest,
+            onSkipToRelease = edgeVm::skipToRelease,
+            onNudgeTempo = edgeVm::nudgeTempoScale
         )
         return
     }
@@ -550,6 +555,9 @@ private fun PulseUnlockedApp(
                             },
                             onStartDeck = { odds, hidden -> edgeVm.startDeckSession(cards, odds, hidden, settings) },
                             onStartOrgasm = { pace, edges -> edgeVm.startOrgasmSession(pace, edges, settings) },
+                            orgasmConfig = orgasmConfig,
+                            onUpdateOrgasmConfig = edgeVm::updateOrgasmConfig,
+                            onStartOrgasmWithConfig = { cfg -> edgeVm.startOrgasmSession(cfg, settings) },
                             onStartRoutine = { r, odds, hidden, partner ->
                                 edgeVm.startRoutineSession(r, cards, odds, hidden, partner, settings)
                             },
@@ -576,7 +584,9 @@ private fun PulseUnlockedApp(
                                     onSave = edgeVm::saveEditedPacing,
                                     onPreviewAt = edgeVm::previewTrackAt,
                                     onPausePreview = edgeVm::pauseTrackPreview,
-                                    previewPosition = edgeVm::trackPreviewPosition
+                                    previewPosition = edgeVm::trackPreviewPosition,
+                                    onPreviewPace = edgeVm::setPreviewPaceHaptics,
+                                    onStopPreviewPace = edgeVm::stopPreviewPaceHaptics
                                 )
                             },
                             onExportAnalysis = { edgeVm.exportAnalysis(it) }

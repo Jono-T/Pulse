@@ -1,10 +1,12 @@
 package com.example.ui.edge
 
+import android.content.Intent
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
-import androidx.compose.runtime.saveable.rememberSaveable
-
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -20,11 +22,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.R
 import com.example.data.*
 import com.example.engine.*
@@ -33,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EdgeModeHubScreen(
     coachModel: CoachModelEntity?,
@@ -47,6 +56,9 @@ fun EdgeModeHubScreen(
     onStartGuided: (DifficultyPreset, TempoPattern, Int, Int, Boolean, ProtocolType?, String?) -> Unit,
     onStartDeck: (Int, Boolean) -> Unit,
     onStartOrgasm: (OrgasmPace, Int) -> Unit = { _, _ -> },
+    orgasmConfig: OrgasmConfig = OrgasmConfig(),
+    onUpdateOrgasmConfig: ((OrgasmConfig) -> OrgasmConfig) -> Unit = {},
+    onStartOrgasmWithConfig: (OrgasmConfig) -> Unit = { onStartOrgasm(it.pace, it.edgesFirst) },
     onStartRoutine: (RoutineTemplateEntity, Int, Boolean, Boolean) -> Unit,
     onToggleCard: (ChallengeCardEntity) -> Unit,
     onCreateCard: (String, String) -> Unit,
@@ -106,9 +118,20 @@ fun EdgeModeHubScreen(
                 onImportAnalysis = onImportAnalysis,
                 onExportAnalysis = onExportAnalysis,
                 onImportPacingText = onImportPacingText,
-                pacingEditor = pacingEditor
+                pacingEditor = pacingEditor,
+                onUseInOrgasmMode = {
+                    onUpdateOrgasmConfig { it.copy(useLinkedAudio = true) }
+                    subTab = 1
+                }
             )
-            1 -> OrgasmModeTab(onStart = onStartOrgasm)
+            1 -> OrgasmModeTab(
+                config = orgasmConfig,
+                audioSync = audioSync,
+                onPickAudio = onPickAudio,
+                onClearAudio = onClearAudio,
+                onUpdateConfig = onUpdateOrgasmConfig,
+                onStart = onStartOrgasmWithConfig
+            )
             2 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
                 onStartGuided(preset, TempoPattern.CONSTANT, 5, odds, false, proto, null)
             })
@@ -136,11 +159,37 @@ fun EdgeModeHubScreen(
     }
 }
 
-/** Orgasm Mode: a session built to finish, with optional edges first. */
+/** Orgasm Mode: a session built to finish, with optional linked audio, custom curve, and release controls. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OrgasmModeTab(onStart: (OrgasmPace, Int) -> Unit) {
-    var pace by rememberSaveable { mutableStateOf(OrgasmPace.STEADY) }
-    var edgesFirst by rememberSaveable { mutableIntStateOf(2) }
+private fun OrgasmModeTab(
+    config: OrgasmConfig,
+    audioSync: AudioSyncUiState,
+    onPickAudio: (android.net.Uri, String) -> Unit,
+    onClearAudio: () -> Unit,
+    onUpdateConfig: ((OrgasmConfig) -> OrgasmConfig) -> Unit,
+    onStart: (OrgasmConfig) -> Unit
+) {
+    val context = LocalContext.current
+    val suppressNextStopLock = LocalSuppressNextStopLock.current
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val name = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: "Audio track"
+            onPickAudio(uri, name)
+            onUpdateConfig { it.copy(useLinkedAudio = true) }
+        }
+    }
+
+    val readyAudio = audioSync as? AudioSyncUiState.Ready
+    val audioLinkedActive = config.useLinkedAudio && readyAudio != null
+    val curvePoints = remember(config) { OrgasmPlan.previewCurve(config) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -152,51 +201,232 @@ private fun OrgasmModeTab(onStart: (OrgasmPace, Int) -> Unit) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Orgasm Mode", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "This session is built to finish. Warm up, edge a few times if you like, then the pace " +
-                            "climbs all the way to its peak and stays there. Tap \"I came\" when you finish.",
+                        "Built to finish with your own curve or a linked audio track. When the release climb ends, Pulse holds peak pace until you tap \"I came\".",
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
             }
         }
 
+        // Audio track slot
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pace", style = MaterialTheme.typography.titleMedium)
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OrgasmPace.entries.forEach { p ->
-                            FilterChip(selected = pace == p, onClick = { pace = p }, label = { Text(p.label) })
+                        Text("Use audio track", style = MaterialTheme.typography.titleMedium)
+                        Switch(
+                            checked = config.useLinkedAudio,
+                            onCheckedChange = { enabled -> onUpdateConfig { it.copy(useLinkedAudio = enabled) } },
+                            modifier = Modifier.testTag("orgasm_use_audio_switch")
+                        )
+                    }
+                    AnimatedVisibility(visible = config.useLinkedAudio) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            when (audioSync) {
+                                AudioSyncUiState.Idle -> {
+                                    Text(
+                                        "Pick an audio file and Pulse will sync the pace to its plan, then hold peak pace when it finishes.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FilledTonalButton(
+                                        onClick = {
+                                            suppressNextStopLock()
+                                            audioPicker.launch(arrayOf("audio/*"))
+                                        },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("orgasm_pick_audio_button")
+                                    ) { Text("Choose audio file") }
+                                }
+                                is AudioSyncUiState.Working -> {
+                                    Text(audioSync.stage, style = MaterialTheme.typography.bodyMedium)
+                                    val p = audioSync.progress
+                                    if (p != null) LinearProgressIndicator(progress = { p.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                                    else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                is AudioSyncUiState.Error -> {
+                                    Text(audioSync.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                    OutlinedButton(
+                                        onClick = {
+                                            suppressNextStopLock()
+                                            audioPicker.launch(arrayOf("audio/*"))
+                                        },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    ) { Text("Choose another file") }
+                                }
+                                is AudioSyncUiState.Ready -> {
+                                    val mins = audioSync.durationMillis / 60_000
+                                    val secs = (audioSync.durationMillis / 1000) % 60
+                                    Text(audioSync.trackName, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        "%d:%02d • Linked with Peak Hold tail".format(mins, secs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                suppressNextStopLock()
+                                                audioPicker.launch(arrayOf("audio/*"))
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) { Text("Change track") }
+                                        TextButton(
+                                            onClick = {
+                                                onClearAudio()
+                                                onUpdateConfig { it.copy(useLinkedAudio = false) }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) { Text("Unlink") }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Pause audio during Edge rest", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        Switch(
+                                            checked = config.pauseAudioOnEdgeRest,
+                                            onCheckedChange = { v -> onUpdateConfig { it.copy(pauseAudioOnEdgeRest = v) } },
+                                            modifier = Modifier.testTag("orgasm_pause_audio_on_rest_switch")
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    Text(pace.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
 
+        // Pace & Custom Curve card (hidden only if audio drives the whole track, still editable for Peak Hold fallback)
+        if (!audioLinkedActive) {
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Pace & curve", style = MaterialTheme.typography.titleMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OrgasmPace.entries.forEach { p ->
+                                FilterChip(
+                                    selected = config.pace == p,
+                                    onClick = { onUpdateConfig { it.copy(pace = p) } },
+                                    label = { Text(p.label) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("orgasm_pace_${p.name.lowercase()}")
+                                )
+                            }
+                        }
+                        Text(config.pace.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                        OrgasmCurvePreview(points = curvePoints)
+
+                        AnimatedVisibility(visible = config.pace == OrgasmPace.CUSTOM) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LabeledIntSlider(
+                                    label = "Warm-up",
+                                    valueText = "${config.customWarmupSec}s",
+                                    value = config.customWarmupSec.toFloat(),
+                                    range = OrgasmPlan.MIN_WARMUP_SEC.toFloat()..OrgasmPlan.MAX_WARMUP_SEC.toFloat(),
+                                    onChange = { v -> onUpdateConfig { it.copy(customWarmupSec = (v / 15f).roundToInt() * 15) } }
+                                )
+                                LabeledIntSlider(
+                                    label = "Edge build",
+                                    valueText = "${config.customEdgeBuildSec}s",
+                                    value = config.customEdgeBuildSec.toFloat(),
+                                    range = OrgasmPlan.MIN_EDGE_BUILD_SEC.toFloat()..OrgasmPlan.MAX_EDGE_BUILD_SEC.toFloat(),
+                                    onChange = { v -> onUpdateConfig { it.copy(customEdgeBuildSec = (v / 15f).roundToInt() * 15) } }
+                                )
+                                LabeledIntSlider(
+                                    label = "Release climb",
+                                    valueText = "${config.customReleaseSec}s",
+                                    value = config.customReleaseSec.toFloat(),
+                                    range = OrgasmPlan.MIN_RELEASE_SEC.toFloat()..OrgasmPlan.MAX_RELEASE_SEC.toFloat(),
+                                    onChange = { v -> onUpdateConfig { it.copy(customReleaseSec = (v / 15f).roundToInt() * 15) } }
+                                )
+                                LabeledIntSlider(
+                                    label = "Base pace",
+                                    valueText = "${config.customBaseBpm} BPM",
+                                    value = config.customBaseBpm.toFloat(),
+                                    range = OrgasmPlan.MIN_BASE_BPM.toFloat()..OrgasmPlan.MAX_BASE_BPM.toFloat(),
+                                    onChange = { v -> onUpdateConfig { it.copy(customBaseBpm = v.roundToInt()) } }
+                                )
+                                LabeledIntSlider(
+                                    label = "Peak pace",
+                                    valueText = "${config.customPeakBpm} BPM",
+                                    value = config.customPeakBpm.toFloat(),
+                                    range = OrgasmPlan.MIN_PEAK_BPM.toFloat()..OrgasmPlan.MAX_PEAK_BPM.toFloat(),
+                                    onChange = { v -> onUpdateConfig { it.copy(customPeakBpm = v.roundToInt()) } }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Edge & Release options card
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Edges first", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            if (edgesFirst == 0) "None" else "$edgesFirst",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Edge & release options", style = MaterialTheme.typography.titleMedium)
+
+                    if (!audioLinkedActive) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Edges first", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                if (config.edgesFirst == 0) "None" else "${config.edgesFirst}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = config.edgesFirst.toFloat(),
+                            onValueChange = { v -> onUpdateConfig { it.copy(edgesFirst = v.roundToInt()) } },
+                            valueRange = 0f..OrgasmPlan.MAX_EDGES_FIRST.toFloat(),
+                            steps = OrgasmPlan.MAX_EDGES_FIRST - 1
                         )
+                        Text("Edge rhythm", style = MaterialTheme.typography.bodyMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TempoPattern.entries.forEach { t ->
+                                FilterChip(
+                                    selected = config.edgeRhythm == t,
+                                    onClick = { onUpdateConfig { it.copy(edgeRhythm = t) } },
+                                    label = { Text(t.label) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
                     }
-                    Slider(
-                        value = edgesFirst.toFloat(),
-                        onValueChange = { edgesFirst = it.roundToInt() },
-                        valueRange = 0f..OrgasmPlan.MAX_EDGES_FIRST.toFloat(),
-                        steps = OrgasmPlan.MAX_EDGES_FIRST - 1
-                    )
+
+                    Text("Edge-tap rest length", style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EdgeRestOverride.REST_CHOICES_SEC.forEach { sec ->
+                            FilterChip(
+                                selected = config.edgeRestSec == sec,
+                                onClick = { onUpdateConfig { it.copy(edgeRestSec = sec) } },
+                                label = { Text("${sec}s") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+
+                    Text("Peak hold", style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PeakHoldMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = config.peakHoldMode == mode,
+                                onClick = { onUpdateConfig { it.copy(peakHoldMode = mode) } },
+                                label = { Text(mode.label) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("peak_hold_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
                     Text(
-                        "Tap Edge when you get close and you'll rest for ${OrgasmPlan.EDGE_REST_SEC}s before the next climb.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        if (audioLinkedActive) "After the track ends, peak pace holds for ${config.peakHoldMode.label.lowercase()}."
+                        else "Tap Edge when close to rest for ${config.edgeRestSec}s before the next climb.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -204,15 +434,62 @@ private fun OrgasmModeTab(onStart: (OrgasmPace, Int) -> Unit) {
         }
 
         item {
+            val estMinutes = if (audioLinkedActive && readyAudio != null) {
+                (((readyAudio.durationMillis + config.peakHoldMode.holdSec * 1000L) + 59_999L) / 60_000L).toInt()
+            } else {
+                OrgasmPlan.totalMinutes(config)
+            }
+            val startLabel = when {
+                config.useLinkedAudio && readyAudio != null -> "Start Orgasm Mode with audio (~$estMinutes min)"
+                config.useLinkedAudio && readyAudio == null -> "Pick an audio track or turn off audio link"
+                else -> "Start Orgasm Mode (~$estMinutes min)"
+            }
             Button(
-                onClick = { onStart(pace, edgesFirst) },
+                onClick = { onStart(config) },
+                enabled = !config.useLinkedAudio || readyAudio != null,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start_orgasm_session_button")
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Start Orgasm Mode (about ${OrgasmPlan.totalMinutes(pace, edgesFirst)} min)")
+                Text(startLabel)
             }
         }
+    }
+}
+
+@Composable
+private fun LabeledIntSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit
+) {
+    Column {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(valueText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range)
+    }
+}
+
+@Composable
+private fun OrgasmCurvePreview(points: List<Float>) {
+    if (points.size < 2) return
+    val lineColor = MaterialTheme.colorScheme.primary
+    val baseColor = MaterialTheme.colorScheme.outlineVariant
+    Canvas(modifier = Modifier.fillMaxWidth().height(56.dp)) {
+        val w = size.width
+        val h = size.height
+        drawLine(baseColor, Offset(0f, h - 2f), Offset(w, h - 2f), strokeWidth = 2f)
+        val path = Path()
+        points.forEachIndexed { i, v ->
+            val x = w * i / (points.size - 1)
+            val y = h - 6f - (h - 12f) * v.coerceIn(0f, 1f)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, lineColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
     }
 }
 
@@ -237,7 +514,8 @@ private fun EdgeTrainTab(
     onImportAnalysis: (android.net.Uri, android.net.Uri?, String?) -> Unit,
     onExportAnalysis: (android.net.Uri) -> Unit,
     onImportPacingText: (String, android.net.Uri?, String?) -> Unit,
-    pacingEditor: PacingEditorHooks
+    pacingEditor: PacingEditorHooks,
+    onUseInOrgasmMode: () -> Unit
 ) {
     var useOdds by remember { mutableStateOf(false) }
     var oddsPercent by remember { mutableIntStateOf(30) }
@@ -332,7 +610,10 @@ private fun EdgeTrainTab(
                 onSaveEditedPacing = pacingEditor.onSave,
                 onPreviewAt = pacingEditor.onPreviewAt,
                 onPausePreview = pacingEditor.onPausePreview,
-                previewPosition = pacingEditor.previewPosition
+                previewPosition = pacingEditor.previewPosition,
+                onPreviewPace = pacingEditor.onPreviewPace,
+                onStopPreviewPace = pacingEditor.onStopPreviewPace,
+                onUseInOrgasmMode = onUseInOrgasmMode
             )
         }
 

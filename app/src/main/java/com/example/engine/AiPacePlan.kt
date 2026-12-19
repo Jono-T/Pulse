@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
 data class AiPaceSegment(
     val start_ms: Long,
     val end_ms: Long,
-    /** "build", "rest" or "hold". */
+    /** "build", "rest", "hold" or "release". */
     val phase: String,
     /** 0 = very slow and gentle, 1 = as fast and intense as the scene gets. */
     val intensity: Float,
@@ -57,6 +57,7 @@ object AiPacePlan {
             val phase = when (s.phase.lowercase().trim()) {
                 "rest", "stop", "pause" -> "rest"
                 "hold", "edge" -> "hold"
+                "release", "peak", "finish" -> "release"
                 else -> "build"
             }
             out += s.copy(
@@ -98,6 +99,18 @@ object AiPacePlan {
             val step = when (seg.phase) {
                 "rest" -> FlattenedStep(SessionPhase.REST, dur, TempoPattern.CONSTANT, bpm, bpm, HapticStyle.SUBTLE)
                 "hold" -> FlattenedStep(SessionPhase.HOLD, dur, TempoPattern.CONSTANT, bpm, bpm, haptic)
+                "release" -> {
+                    val low = AudioSyncPlanner.speechBpm((seg.intensity - 0.30f).coerceAtLeast(0f))
+                        .coerceIn(AudioSyncPlanner.MIN_STROKE_BPM, bpm)
+                    val from = prevBpm?.coerceIn(AudioSyncPlanner.MIN_STROKE_BPM, bpm) ?: low
+                    when (seg.rhythm) {
+                        PaceRhythm.STEADY -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.CONSTANT, bpm, bpm, HapticStyle.STRONG, isRelease = true)
+                        PaceRhythm.WAVE -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.WAVE, low, bpm, HapticStyle.STRONG, isRelease = true)
+                        PaceRhythm.STAIRS -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.STAIRCASE, low, bpm, HapticStyle.STRONG, isRelease = true)
+                        PaceRhythm.TEASE -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.TEASE, bpm, bpm, HapticStyle.STRONG, isRelease = true)
+                        else -> FlattenedStep(SessionPhase.BUILD, dur, TempoPattern.RAMP, from, bpm, HapticStyle.STRONG, isRelease = true)
+                    }
+                }
                 else -> {
                     val low = AudioSyncPlanner.speechBpm((seg.intensity - 0.35f).coerceAtLeast(0f))
                         .coerceIn(AudioSyncPlanner.MIN_STROKE_BPM, bpm)

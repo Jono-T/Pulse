@@ -125,4 +125,62 @@ class PaceEditorTest {
         assertEquals(PaceRhythm.WAVE, r.analysis.pace[0].rhythm)
         assertEquals(PaceRhythm.AUTO, r.analysis.pace[1].rhythm)
     }
+
+    @Test
+    fun releasePhaseNormalizesMapsAndRoundTrips() {
+        val normalized = AiPacePlan.normalize(
+            listOf(
+                AiPaceSegment(0, 30_000, "build", 0.4f),
+                AiPaceSegment(30_000, 60_000, "peak", 0.9f),
+                AiPaceSegment(60_000, 90_000, "finish", 1.0f),
+                AiPaceSegment(90_000, dur, "release", 0.95f)
+            ),
+            dur
+        )
+        assertEquals("build", normalized[0].phase)
+        assertEquals("release", normalized[1].phase)
+        assertEquals("release", normalized[2].phase)
+        assertEquals("release", normalized[3].phase)
+
+        val steps = AiPacePlan.toSteps(normalized, emptyList(), emptyList(), dur)
+        assertFalse(steps[0].step.isRelease)
+        assertTrue(steps[1].step.isRelease)
+        assertEquals(HapticStyle.STRONG, steps[1].step.hapticStyle)
+
+        val fromSteps = PaceEditor.fromSteps(steps.map { it.step })
+        assertEquals("release", fromSteps.last().phase)
+
+        val record = AudioAnalysisRecord(
+            trackName = "t", durationMillis = dur, savedAtMillis = 0, transcriptSource = AudioAnalysisRecord.SOURCE_IMPORTED,
+            pace = listOf(AiPaceSegment(0, 60_000, "build", 0.5f), AiPaceSegment(60_000, dur, "release", 0.95f, "peak", PaceRhythm.SPEED_UP))
+        )
+        val parsed = AnalysisFile.parse(AnalysisFile.export(record), dur) as AnalysisFile.Result.Ok
+        assertEquals("release", parsed.analysis.pace[1].phase)
+        assertEquals(PaceRhythm.SPEED_UP, parsed.analysis.pace[1].rhythm)
+    }
+
+    @Test
+    fun paceHistoryUndoRedoAndCapWork() {
+        val history = com.example.engine.PaceHistory(0, maxEntries = 50)
+        assertFalse(history.canUndo)
+        assertFalse(history.canRedo)
+
+        history.push(1)
+        history.push(2)
+        assertTrue(history.canUndo)
+        assertEquals(1, history.undo())
+        assertTrue(history.canRedo)
+        assertEquals(2, history.redo())
+        history.undo()
+        history.push(99)
+        assertFalse(history.canRedo)
+        assertEquals(99, history.current)
+
+        history.reset(0)
+        for (i in 1..60) history.push(i)
+        assertEquals(50, history.undoCount)
+        var last = history.current
+        repeat(55) { last = history.undo() }
+        assertEquals(10, last)
+    }
 }

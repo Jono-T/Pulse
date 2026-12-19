@@ -29,6 +29,7 @@ object SessionTicker {
     fun layoutKey(state: SessionLiveState): SessionLiveState = state.copy(
         totalActiveMillis = 0L,
         phaseRemainingMillis = 0L,
+        nextPhaseInSec = 0L,
         currentBpm = bpmBucket(state.currentBpm)
     )
 

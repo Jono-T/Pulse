@@ -11,7 +11,8 @@ data class FlattenedStep(
     val tempoPattern: TempoPattern,
     val baseBpm: Int,
     val maxBpm: Int,
-    val hapticStyle: HapticStyle
+    val hapticStyle: HapticStyle,
+    val isRelease: Boolean = false
 )
 
 data class SessionLiveState(
@@ -40,7 +41,13 @@ data class SessionLiveState(
     val summary: SessionMetricsSummary? = null,
     val coachTakeaway: String? = null,
     val arousalTrace: List<Pair<Long, Int>> = emptyList(),
-    val events: List<LoggedEdgeEvent> = emptyList()
+    val events: List<LoggedEdgeEvent> = emptyList(),
+    val tempoScalePercent: Int = 100,
+    val isInPeakHold: Boolean = false,
+    val isInReleasePhase: Boolean = false,
+    val nextPhaseLabel: String? = null,
+    val nextPhaseInSec: Long = 0L,
+    val hasAudioTimeline: Boolean = false
 )
 
 /**
@@ -77,6 +84,8 @@ class SessionEngine(
      * it's climbing fast), and picks up a little when you're low. Sync to audio is never changed.
      */
     var arousalResponsive: Boolean = true
+    private var audioTimelineActive: Boolean = false
+    private var orgasmEdgeRestSec: Int = OrgasmPlan.EDGE_REST_SEC
 
     val currentState: SessionLiveState get() = state
 
@@ -274,9 +283,24 @@ class SessionEngine(
         maxMinutes: Int = 60,
         coach: CoachSnapshot? = null,
         enableBreakNudges: Boolean = true
+    ): SessionLiveState = startOrgasmSession(
+        config = OrgasmConfig(pace = pace, edgesFirst = edgesFirst),
+        maxMinutes = maxMinutes,
+        coach = coach,
+        enableBreakNudges = enableBreakNudges
+    )
+
+    fun startOrgasmSession(
+        config: OrgasmConfig,
+        maxMinutes: Int = 60,
+        coach: CoachSnapshot? = null,
+        enableBreakNudges: Boolean = true
     ): SessionLiveState {
-        val list = OrgasmPlan.steps(pace, edgesFirst)
-        val planMinutes = OrgasmPlan.totalMinutes(pace, edgesFirst) + 1
+        val clamped = config.clamped()
+        val list = OrgasmPlan.steps(clamped)
+        val planMinutes = OrgasmPlan.totalMinutes(clamped) + 1
+        audioTimelineActive = false
+        orgasmEdgeRestSec = clamped.edgeRestSec
         return startSessionInternal(
             mode = SessionMode.ORGASM,
             protocolType = null,
@@ -293,10 +317,110 @@ class SessionEngine(
         )
     }
 
-    /** Orgasm Mode's edges are done once no rest is left in the plan: it's the final climb. */
-    private fun isOrgasmRelease(): Boolean =
-        state.mode == SessionMode.ORGASM &&
-            (stepIndex until steps.size).none { steps[it].phase == SessionPhase.REST }
+    /**
+     * Unified Orgasm Mode backed by an Audio Sync track timeline, with a trailing Peak Hold step
+     * so the session keeps running until the user taps "I came".
+     */
+    fun startOrgasmWithAudio(
+        trackSteps: List<FlattenedStep>,
+        config: OrgasmConfig,
+        coach: CoachSnapshot? = null,
+        enableBreakNudges: Boolean = false
+    ): SessionLiveState {
+        val clamped = config.clamped()
+        val combined = OrgasmPlan.withAudioTail(trackSteps, clamped.peakHoldMode, clamped.effectivePeakBpm)
+        val totalMs = combined.sumOf { it.durationMillis }
+        val minutes = ((totalMs + 59_999L) / 60_000L).toInt() + 1
+        audioTimelineActive = true
+        orgasmEdgeRestSec = clamped.edgeRestSec
+        return startSessionInternal(
+            mode = SessionMode.ORGASM,
+            protocolType = null,
+            tempo = combined.firstOrNull()?.tempoPattern ?: TempoPattern.CONSTANT,
+            stepsList = combined,
+            finishOdds = -1,
+            oddsHidden = false,
+            maxMinutes = maxOf(minutes, 10),
+            coach = coach,
+            programId = null,
+            routineId = null,
+            cards = emptyList(),
+            breakNudges = enableBreakNudges
+        )
+    }
+
+    /** Orgasm Mode's release phase is active once on a release-marked step or past all remaining rests. */
+    fun isOrgasmRelease(): Boolean {
+        if (state.mode != SessionMode.ORGASM || steps.isEmpty()) return false
+        val idx = stepIndex.coerceIn(0, steps.lastIndex)
+        if (steps[idx].isRelease) return true
+        return !audioTimelineActive && (idx until steps.size).none { steps[it].phase == SessionPhase.REST }
+    }
+
+    /** Adjusts live pace multiplier (80..120%) without disturbing the underlying plan. */
+    fun setTempoScale(percent: Int): SessionLiveState {
+        val clamped = percent.coerceIn(MIN_TEMPO_SCALE_PERCENT, MAX_TEMPO_SCALE_PERCENT)
+        if (clamped == state.tempoScalePercent) return state
+        state = state.copy(tempoScalePercent = clamped)
+        state = state.copy(currentBpm = paceNow())
+        return refreshTimelineMeta()
+    }
+
+    /**
+     * Jumps an Orgasm Mode session directly to its release climb / peak hold.
+     * If a release-marked step exists, returns its timeline offset (ms) so linked audio can seek.
+     */
+    fun skipToRelease(): Pair<SessionLiveState, Long?> {
+        advanceTime()
+        if (state.mode != SessionMode.ORGASM || state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.IDLE) {
+            return state to null
+        }
+        val existingReleaseIdx = steps.indexOfFirst { it.isRelease }
+        if (existingReleaseIdx >= 0) {
+            if (existingReleaseIdx <= stepIndex && steps.getOrNull(stepIndex)?.isRelease == true) {
+                return refreshTimelineMeta() to null
+            }
+            val targetMs = (0 until existingReleaseIdx).sumOf { steps[it].durationMillis }
+            stepIndex = existingReleaseIdx
+            val s = steps[stepIndex]
+            phaseElapsedInStepMillis = 0L
+            recoveryStartedMonoMillis = null
+            state = state.copy(
+                phase = s.phase,
+                phaseDurationMillis = s.durationMillis,
+                phaseRemainingMillis = s.durationMillis,
+                tempoPattern = s.tempoPattern,
+                isAwaitingArousalGate = false,
+                approachWarningTriggered = false
+            )
+            state = state.copy(currentBpm = paceNow())
+            recordEvent("PHASE_CHANGE", payload = "RELEASE")
+            val seekTarget = if (audioTimelineActive) targetMs else null
+            return refreshTimelineMeta() to seekTarget
+        }
+
+        // Fallback for audio-synced plans without a marked release step: replace remaining with a release ramp + peak hold.
+        val peakBpm = (steps.maxOfOrNull { it.maxBpm } ?: 125).coerceIn(OrgasmPlan.MIN_PEAK_BPM, OrgasmPlan.MAX_PEAK_BPM)
+        val baseBpm = state.currentBpm.coerceIn(OrgasmPlan.MIN_BASE_BPM, peakBpm)
+        val prefix = if (steps.isEmpty()) emptyList() else steps.take((stepIndex + 1).coerceAtMost(steps.size))
+        val ramp = FlattenedStep(SessionPhase.BUILD, 60_000L, TempoPattern.RAMP, baseBpm, peakBpm, HapticStyle.STRONG, isRelease = true)
+        val hold = FlattenedStep(SessionPhase.BUILD, OrgasmPlan.PEAK_HOLD_SEC * 1000L, TempoPattern.CONSTANT, peakBpm, peakBpm, HapticStyle.STRONG, isRelease = true)
+        steps = prefix + ramp + hold
+        stepIndex = prefix.size
+        phaseElapsedInStepMillis = 0L
+        recoveryStartedMonoMillis = null
+        state = state.copy(
+            phase = ramp.phase,
+            phaseDurationMillis = ramp.durationMillis,
+            phaseRemainingMillis = ramp.durationMillis,
+            tempoPattern = ramp.tempoPattern,
+            isAwaitingArousalGate = false,
+            approachWarningTriggered = false
+        )
+        state = state.copy(currentBpm = paceNow())
+        recordEvent("PHASE_CHANGE", payload = "RELEASE")
+        return refreshTimelineMeta() to null
+    }
 
     /** Ends the session as a finish: logged as an orgasm, never as lost control. */
     fun recordOrgasm(): SessionLiveState {
@@ -344,6 +468,9 @@ class SessionEngine(
         targetBuildSec = if (firstStep == null) (coach?.suggestedBuildSec ?: 90) else (firstStep.durationMillis / 1000L).toInt()
         approachCueMillis = approachCueFor(coach)
 
+        if (mode != SessionMode.ORGASM) {
+            audioTimelineActive = (mode == SessionMode.AUDIO_SYNC)
+        }
         state = SessionLiveState(
             sessionId = UUID.randomUUID().toString(),
             entryId = UUID.randomUUID().toString(),
@@ -355,13 +482,14 @@ class SessionEngine(
             phaseRemainingMillis = startDur,
             currentBpm = firstStep?.baseBpm ?: if (mode == SessionMode.FREE) TempoCalculator.FREE_START_BPM else 70,
             finishOddsPercent = finishOdds,
-            oddsHidden = oddsHidden
+            oddsHidden = oddsHidden,
+            hasAudioTimeline = audioTimelineActive
         )
         if (startPhase.isRecoveryPhase()) {
             markRecoveryStartedIfNeeded(lastTickMonoMillis)
         }
         recordEvent("PHASE_CHANGE", payload = startPhase.name)
-        return state
+        return refreshTimelineMeta()
     }
 
     /**
@@ -416,7 +544,7 @@ class SessionEngine(
         if (state.phase != SessionPhase.COMPLETE && state.totalActiveMillis >= maxSessionMillis) {
             return finishSession()
         }
-        return state
+        return refreshTimelineMeta()
     }
 
     private fun consumeActiveTime(slice: Long) {
@@ -445,7 +573,7 @@ class SessionEngine(
         state = state.copy(currentBpm = paceNow())
     }
 
-    /** The pace right now: the step's tempo pattern (or Free Session's curve), shaped by arousal. */
+    /** The pace right now: the step's tempo pattern (or Free Session's curve), shaped by arousal and live scale. */
     private fun paceNow(): Int {
         val raw = when {
             steps.isNotEmpty() && state.phaseDurationMillis > 0L -> {
@@ -457,11 +585,13 @@ class SessionEngine(
                 TempoCalculator.freeSessionBpm(phaseElapsedInStepMillis, targetBuildSec)
             else -> state.currentBpm
         }
-        return shapeForArousal(raw)
+        val scaled = if (state.tempoScalePercent == 100 || raw <= 0) raw
+        else (raw * (state.tempoScalePercent / 100f)).roundToInt().coerceIn(40, 150)
+        return shapeForArousal(scaled)
     }
 
     private fun shapeForArousal(raw: Int): Int {
-        if (!arousalResponsive || raw <= 0 || state.mode == SessionMode.AUDIO_SYNC || state.phase != SessionPhase.BUILD) return raw
+        if (!arousalResponsive || raw <= 0 || audioTimelineActive || state.phase != SessionPhase.BUILD) return raw
         // Orgasm Mode's final climb keeps building however high arousal gets.
         if (isOrgasmRelease()) return raw
         val f = TempoCalculator.arousalFactor(
@@ -469,6 +599,41 @@ class SessionEngine(
             TempoCalculator.isRisingFast(state.arousalTrace, state.totalActiveMillis)
         )
         return (raw * f).roundToInt().coerceIn(40, 160)
+    }
+
+    private fun refreshTimelineMeta(): SessionLiveState {
+        if (steps.isEmpty() || state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.IDLE) {
+            state = state.copy(nextPhaseLabel = null, nextPhaseInSec = 0L, isInPeakHold = false, isInReleasePhase = false, hasAudioTimeline = audioTimelineActive)
+            return state
+        }
+        val idx = stepIndex.coerceIn(0, steps.lastIndex)
+        val cur = steps[idx]
+        val next = steps.getOrNull(idx + 1)
+        val nextLabel = next?.let {
+            if (it.isRelease && it.tempoPattern == TempoPattern.CONSTANT) "Peak hold"
+            else if (it.isRelease) "Release"
+            else when (it.phase) {
+                SessionPhase.BUILD -> "Build"
+                SessionPhase.HOLD -> "Hold"
+                SessionPhase.REST -> "Rest"
+                SessionPhase.SQUEEZE -> "Squeeze"
+                SessionPhase.BREATHE -> "Breathe"
+                SessionPhase.KEGEL -> "Kegel"
+                else -> it.phase.name.lowercase().replaceFirstChar(Char::titlecase)
+            }
+        }
+        val remMs = if (state.phase == SessionPhase.PAUSED) phaseRemainingBeforePause else state.phaseRemainingMillis
+        val inSec = if (next != null) ((remMs + 999L) / 1000L).coerceAtLeast(0L) else 0L
+        val releaseNow = isOrgasmRelease()
+        val peakHoldNow = state.mode == SessionMode.ORGASM && cur.isRelease && cur.tempoPattern == TempoPattern.CONSTANT && idx == steps.lastIndex
+        state = state.copy(
+            nextPhaseLabel = nextLabel,
+            nextPhaseInSec = inSec,
+            isInReleasePhase = releaseNow,
+            isInPeakHold = peakHoldNow,
+            hasAudioTimeline = audioTimelineActive
+        )
+        return state
     }
 
     /**
@@ -551,13 +716,13 @@ class SessionEngine(
         // Start-Stop / Squeeze automatically pauses when edge is reached
         if (state.protocolType == ProtocolType.START_STOP || state.protocolType == ProtocolType.SQUEEZE) {
             enterProtocolRest()
-        } else if (state.mode == SessionMode.ORGASM && state.phase == SessionPhase.BUILD && !isOrgasmRelease()) {
+        } else if (state.mode == SessionMode.ORGASM && !audioTimelineActive && state.phase == SessionPhase.BUILD && !isOrgasmRelease()) {
             // Orgasm Mode's edges: rest now, then climb to the next one.
             enterProtocolRest()
         } else if (state.phase == SessionPhase.BUILD) {
             state = state.copy(currentBpm = paceNow())
         }
-        return state
+        return refreshTimelineMeta()
     }
 
     /** Start–Stop / Squeeze / Orgasm Mode edges: jump straight to this round's rest (or squeeze) phase. */
@@ -570,7 +735,8 @@ class SessionEngine(
         if (restIdx != null) stepIndex = restIdx
         // Use the plan's own rest length (your difficulty), with a floor long enough to come down.
         val minMs = if (state.protocolType == ProtocolType.SQUEEZE) 20_000L else 25_000L
-        val restMs = (restIdx?.let { steps[it].durationMillis } ?: 30_000L).coerceAtLeast(minMs)
+        val fallbackMs = if (state.mode == SessionMode.ORGASM) orgasmEdgeRestSec * 1000L else 30_000L
+        val restMs = (restIdx?.let { steps[it].durationMillis } ?: fallbackMs).coerceAtLeast(minMs)
         val restPhase = if (state.protocolType == ProtocolType.SQUEEZE) SessionPhase.SQUEEZE else SessionPhase.REST
         markRecoveryStartedIfNeeded(clock.elapsedRealtime())
         state = state.copy(
@@ -599,13 +765,13 @@ class SessionEngine(
     fun timelineDurationMillis(): Long = steps.sumOf { it.durationMillis }
 
     /**
-     * Jumps a Sync to audio session to [targetMillis] on its step timeline, so the pace follows
+     * Jumps an audio-backed session to [targetMillis] on its step timeline, so the pace follows
      * a seek in the track. Active time is not changed, so session stats stay real. Seeking back
      * extends the session cap by the same amount so the track can still play to the end.
      */
     fun seekTimeline(targetMillis: Long): SessionLiveState {
         advanceTime()
-        if (state.mode != SessionMode.AUDIO_SYNC || steps.isEmpty()) return state
+        if (!audioTimelineActive || steps.isEmpty()) return state
         if (state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.IDLE) return state
         val total = timelineDurationMillis()
         val target = targetMillis.coerceIn(0L, (total - 1_000L).coerceAtLeast(0L))
@@ -622,7 +788,9 @@ class SessionEngine(
         val step = steps[idx]
         val rem = (start + step.durationMillis - target).coerceIn(1L, step.durationMillis.coerceAtLeast(1L))
         val progress = if (step.durationMillis > 0L) 1f - rem.toFloat() / step.durationMillis.toFloat() else 0f
-        val bpm = TempoCalculator.computeBpm(step.tempoPattern, progress, step.baseBpm, step.maxBpm, idx, step.durationMillis)
+        val rawBpm = TempoCalculator.computeBpm(step.tempoPattern, progress, step.baseBpm, step.maxBpm, idx, step.durationMillis)
+        val bpm = if (state.tempoScalePercent == 100) rawBpm
+        else (rawBpm * (state.tempoScalePercent / 100f)).roundToInt().coerceIn(40, 150)
         val changedStep = idx != stepIndex
         stepIndex = idx
         phaseElapsedInStepMillis = 0L
@@ -645,7 +813,7 @@ class SessionEngine(
             )
             if (changedStep) recordEvent("PHASE_CHANGE", payload = step.phase.name)
         }
-        return state
+        return refreshTimelineMeta()
     }
 
     fun recordCloseCall(): SessionLiveState {
@@ -917,5 +1085,7 @@ class SessionEngine(
         /** Start–Stop / Squeeze: reported arousal that ends a build early. */
         const val START_STOP_PEAK = 7
         const val MIN_WAKE_MS = 50L
+        const val MIN_TEMPO_SCALE_PERCENT = 80
+        const val MAX_TEMPO_SCALE_PERCENT = 120
     }
 }

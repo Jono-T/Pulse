@@ -32,7 +32,7 @@ import kotlinx.serialization.json.put
  *   ]
  * }
  * ```
- * phase: "build" (keep going), "rest" (stop / hands off) or "hold" (stay still at the edge).
+ * phase: "build" (keep going), "rest" (stop / hands off), "hold" (stay still at the edge) or "release" (final climb / peak).
  * intensity: 0 = slowest, 1 = fastest. Or give "bpm" (strokes per minute, 45 to 150) instead.
  * rhythm (optional, build parts): "steady", "speed_up", "wave", "stairs" or "tease".
  */
@@ -254,5 +254,5 @@ object AnalysisFile {
   "transcript": [ { "start": "0:00", "end": "0:04.2", "text": "what is said" } ],
   "pace": [ { "start": "0:00", "end": "0:45", "phase": "build", "intensity": 0.3, "note": "slow tease" } ]
 }
-Rules: times are m:ss or m:ss.s from the start of the audio. "phase" is "build" (keep going), "rest" (told to stop) or "hold" (stay still at the edge). "intensity" goes from 0 (slowest) to 1 (fastest). Follow the scene and what the speaker asks for, changing pace every 10 to 60 seconds. Pace parts must not overlap and should cover the whole track. Keep each note under 8 words. The transcript is optional if you only have a pace plan."""
+Rules: times are m:ss or m:ss.s from the start of the audio. "phase" is "build" (keep going), "rest" (told to stop), "hold" (stay still at the edge) or "release" (final climb / peak). "intensity" goes from 0 (slowest) to 1 (fastest). Follow the scene and what the speaker asks for, changing pace every 10 to 60 seconds. Pace parts must not overlap and should cover the whole track. Keep each note under 8 words. The transcript is optional if you only have a pace plan."""
 }

@@ -63,12 +63,13 @@ object PaceEditor {
         var t = 0L
         for (s in steps) {
             val end = t + s.durationMillis
-            val phase = when (s.phase) {
-                SessionPhase.HOLD, SessionPhase.KEGEL -> "hold"
-                SessionPhase.REST, SessionPhase.BREATHE, SessionPhase.SQUEEZE -> "rest"
+            val phase = when {
+                s.isRelease -> "release"
+                s.phase == SessionPhase.HOLD || s.phase == SessionPhase.KEGEL -> "hold"
+                s.phase == SessionPhase.REST || s.phase == SessionPhase.BREATHE || s.phase == SessionPhase.SQUEEZE -> "rest"
                 else -> "build"
             }
-            val rhythm = if (phase != "build") PaceRhythm.AUTO else when (s.tempoPattern) {
+            val rhythm = if (phase != "build" && phase != "release") PaceRhythm.AUTO else when (s.tempoPattern) {
                 TempoPattern.WAVE -> PaceRhythm.WAVE
                 TempoPattern.STAIRCASE -> PaceRhythm.STAIRS
                 TempoPattern.TEASE -> PaceRhythm.TEASE
@@ -166,5 +167,51 @@ object PaceEditor {
                 rhythm = PaceRhythm.clean(part.rhythm)
             )
         }
+    }
+}
+
+/** Bounded Undo/Redo history stack for the pacing editor. */
+class PaceHistory<T>(initial: T, private val maxEntries: Int = DEFAULT_MAX_ENTRIES) {
+    private val undoStack = ArrayDeque<T>()
+    private val redoStack = ArrayDeque<T>()
+    var current: T = initial
+        private set
+
+    val canUndo: Boolean get() = undoStack.isNotEmpty()
+    val canRedo: Boolean get() = redoStack.isNotEmpty()
+    val undoCount: Int get() = undoStack.size
+    val redoCount: Int get() = redoStack.size
+
+    fun push(next: T) {
+        if (next == current) return
+        undoStack.addLast(current)
+        while (undoStack.size > maxEntries) undoStack.removeFirst()
+        redoStack.clear()
+        current = next
+    }
+
+    fun undo(): T {
+        if (undoStack.isEmpty()) return current
+        redoStack.addLast(current)
+        current = undoStack.removeLast()
+        return current
+    }
+
+    fun redo(): T {
+        if (redoStack.isEmpty()) return current
+        undoStack.addLast(current)
+        while (undoStack.size > maxEntries) undoStack.removeFirst()
+        current = redoStack.removeLast()
+        return current
+    }
+
+    fun reset(value: T) {
+        undoStack.clear()
+        redoStack.clear()
+        current = value
+    }
+
+    companion object {
+        const val DEFAULT_MAX_ENTRIES = 50
     }
 }

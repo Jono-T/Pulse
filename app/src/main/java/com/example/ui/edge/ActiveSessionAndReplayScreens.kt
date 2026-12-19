@@ -100,7 +100,10 @@ fun ActiveSessionScreen(
     onSetEdgeRest: (Int) -> Unit = {},
     onSetHapticsMode: (com.example.media.HapticsMode) -> Unit = {},
     arousalPace: Boolean = true,
-    onSetArousalPace: (Boolean) -> Unit = {}
+    onSetArousalPace: (Boolean) -> Unit = {},
+    linkedAudioPausedForRest: Boolean = false,
+    onSkipToRelease: () -> Unit = {},
+    onNudgeTempo: (Int) -> Unit = {}
 ) {
     val view = LocalView.current
     val activity = LocalActivity.current
@@ -264,6 +267,41 @@ fun ActiveSessionScreen(
                         Text("Stop")
                     }
                 }
+            }
+
+            // Compact phase progress + next phase preview (hidden in Blackout OLED mode)
+            if (!isBlackout && state.phase != SessionPhase.COMPLETE && state.nextPhaseLabel != null) {
+                val durSec = (state.phaseDurationMillis / 1000L).coerceAtLeast(1L)
+                val progress = (1f - phaseRemSec.toFloat() / durSec.toFloat()).coerceIn(0f, 1f)
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).testTag("session_phase_progress")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            if (state.isInPeakHold) "Peak hold" else if (state.isInReleasePhase) "Release climb" else state.phase.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fgColor.copy(alpha = 0.75f)
+                        )
+                        Text(
+                            "Next: ${state.nextPhaseLabel} in ${formatMmSs(phaseRemSec)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fgColor.copy(alpha = 0.75f)
+                        )
+                    }
+                }
+            }
+
+            if (linkedAudioPausedForRest && !isBlackout) {
+                Text(
+                    "Audio paused during Edge rest — resumes automatically",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
             }
 
             if (state.breakNudgeMessage != null && !isBlackout) {
@@ -437,22 +475,64 @@ fun ActiveSessionScreen(
                     ) { Text("Back to the audio's pace now") }
                 }
 
+                // Live pace nudge (-5% / 100% / +5%)
+                if (state.phase != SessionPhase.PAUSED && state.phase != SessionPhase.REST) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Pace", style = MaterialTheme.typography.labelMedium, color = fgColor.copy(alpha = 0.75f))
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { onNudgeTempo(-5) },
+                            enabled = state.tempoScalePercent > 80,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("nudge_tempo_down")
+                        ) { Text("-5%") }
+                        Text(
+                            "${state.tempoScalePercent}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            color = accentColor
+                        )
+                        OutlinedButton(
+                            onClick = { onNudgeTempo(5) },
+                            enabled = state.tempoScalePercent < 120,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("nudge_tempo_up")
+                        ) { Text("+5%") }
+                    }
+                }
+
                 var showOptions by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (state.mode == SessionMode.ORGASM) {
                         Button(
                             onClick = onOrgasm,
+                            colors = if (state.isInReleasePhase || state.isInPeakHold) {
+                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary, contentColor = MaterialTheme.colorScheme.onTertiary)
+                            } else {
+                                ButtonDefaults.buttonColors()
+                            },
                             modifier = Modifier.heightIn(min = 48.dp).testTag("orgasm_button")
                         ) { Text("I came") }
+                        if (!state.isInReleasePhase && !state.isInPeakHold) {
+                            OutlinedButton(
+                                onClick = onSkipToRelease,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("skip_to_release_button")
+                            ) { Text("Skip to release") }
+                        }
                     } else {
                         TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
                             Text("Lost Control")
                         }
                     }
+                    Spacer(Modifier.weight(1f))
                     FilledTonalButton(
                         onClick = { showOptions = true },
                         modifier = Modifier.heightIn(min = 48.dp).testTag("session_options_button")

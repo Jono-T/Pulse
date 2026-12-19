@@ -73,6 +73,12 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     )
     val edgeRestSec: StateFlow<Int> = _edgeRestSec.asStateFlow()
 
+    private val _orgasmConfig = MutableStateFlow(loadOrgasmConfig())
+    val orgasmConfig: StateFlow<OrgasmConfig> = _orgasmConfig.asStateFlow()
+
+    private val _linkedAudioPausedForRest = MutableStateFlow(false)
+    val linkedAudioPausedForRest: StateFlow<Boolean> = _linkedAudioPausedForRest.asStateFlow()
+
     /** Active-time point where an Edge-tap rest ends in a Sync to audio session; 0 when none. */
     private var edgeRestUntilActiveMs: Long = 0L
     private var edgeRestLengthMs: Long = 0L
@@ -357,16 +363,50 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    @Volatile
+    private var previewFeelBpm: Int = 0
+    @Volatile
+    private var previewFeelActive: Boolean = false
+
     /** Plays the current track from [positionMs] so you can hear a spot while editing its pacing. */
     fun previewTrackAt(positionMs: Long) {
         val uri = audioSyncUri ?: return
         if (isAudioSyncActive()) return
         if (syncedPlayer.load(uri)) syncedPlayer.playFrom(positionMs)
-        else _edgeActionMessage.value = "Couldn't play that audio file."
+        else _edgeActionMessage.value = "Couldn't play that audio file. Try choosing it again."
     }
 
     fun pauseTrackPreview() {
+        stopPreviewPaceHaptics()
         if (!isAudioSyncActive()) syncedPlayer.pause()
+    }
+
+    fun setPreviewPaceHaptics(bpm: Int, isRelease: Boolean, enabled: Boolean) {
+        if (isAudioSyncActive()) return
+        previewFeelBpm = bpm.coerceIn(40, 150)
+        if (!enabled) {
+            stopPreviewPaceHaptics()
+            return
+        }
+        val wasActive = previewFeelActive
+        previewFeelActive = true
+        if (!wasActive) {
+            cueController.hapticsMode = _hapticsMode.value
+            cueController.metronomeEnabled = _metronomeEnabled.value
+            cueController.startTempoHaptics(
+                bpmProvider = { previewFeelBpm },
+                isActiveProvider = { previewFeelActive && !isAudioSyncActive() },
+                style = if (isRelease) HapticStyle.STRONG else HapticStyle.STANDARD
+            )
+        }
+    }
+
+    fun stopPreviewPaceHaptics() {
+        previewFeelActive = false
+        previewFeelBpm = 0
+        if (!isAudioSyncActive() && !_isSessionScreenOpen.value) {
+            cueController.stopTempoLoop()
+        }
     }
 
     /** The preview's position while it plays, else null. */
@@ -471,7 +511,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         val uri = audioSyncUri ?: return
         viewModelScope.launch {
             if (!syncedPlayer.load(uri)) {
-                _edgeActionMessage.value = "Couldn't play that audio file."
+                _edgeActionMessage.value = "Couldn't play that audio file. Please pick it again."
                 return@launch
             }
             val coach = repository.getCoachSnapshot()
@@ -492,6 +532,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
             )
             audioSyncSessionId = st.sessionId
             _isAudioSyncSession.value = true
+            _linkedAudioPausedForRest.value = false
             _audioDurationMs.value = engine.timelineDurationMillis()
             _audioPositionSec.value = 0L
             onSessionStarted(st, HapticStyle.STANDARD)
@@ -506,6 +547,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         syncedPlayer.release()
         audioSyncSessionId = null
         _isAudioSyncSession.value = false
+        _linkedAudioPausedForRest.value = false
         edgeRestUntilActiveMs = 0L
         _audioDurationMs.value = 0L
         _audioPositionSec.value = 0L
@@ -602,21 +644,68 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun updateOrgasmConfig(transform: (OrgasmConfig) -> OrgasmConfig) {
+        val updated = transform(_orgasmConfig.value).clamped()
+        _orgasmConfig.value = updated
+        persistOrgasmConfig(updated)
+    }
+
     fun startOrgasmSession(pace: OrgasmPace, edgesFirst: Int, settings: VaultFeatureSettingsEntity) {
+        val config = _orgasmConfig.value.copy(pace = pace, edgesFirst = edgesFirst).clamped()
+        _orgasmConfig.value = config
+        persistOrgasmConfig(config)
+        startOrgasmSession(config, settings)
+    }
+
+    fun startOrgasmSession(config: OrgasmConfig, settings: VaultFeatureSettingsEntity) {
+        val clamped = config.clamped()
+        _orgasmConfig.value = clamped
+        persistOrgasmConfig(clamped)
         viewModelScope.launch {
+            stopPreviewPaceHaptics()
             val coach = repository.getCoachSnapshot()
-            prepareAudioAndDisplay(settings)
-            activeProgramId = null
-            activeRoutineId = null
-            sessionStartedWallMillis = System.currentTimeMillis()
-            val st = engine.startOrgasmSession(
-                pace = pace,
-                edgesFirst = edgesFirst,
-                maxMinutes = settings.maxSessionMinutes,
-                coach = coach,
-                enableBreakNudges = settings.enableBreakNudges
-            )
-            onSessionStarted(st, HapticStyle.STANDARD)
+            val ready = _audioSync.value as? AudioSyncUiState.Ready
+            val uri = audioSyncUri
+            val linkAudio = clamped.useLinkedAudio && ready != null && uri != null
+            if (linkAudio && ready != null && uri != null) {
+                if (!syncedPlayer.load(uri)) {
+                    _edgeActionMessage.value = "Couldn't play that audio file. Please pick it again."
+                    return@launch
+                }
+                prepareAudioAndDisplay(settings)
+                activeProgramId = null
+                activeRoutineId = null
+                sessionStartedWallMillis = System.currentTimeMillis()
+                var t = 0L
+                _audioSyncNotes.value = ready.steps.mapNotNull { p -> (t to p.note).also { t += p.step.durationMillis }.let { (s, n) -> n?.let { s to it } } }
+                _audioSyncTrackName.value = ready.trackName
+                val st = engine.startOrgasmWithAudio(
+                    trackSteps = ready.steps.map { it.step },
+                    config = clamped,
+                    coach = coach,
+                    enableBreakNudges = false
+                )
+                audioSyncSessionId = st.sessionId
+                _isAudioSyncSession.value = true
+                _linkedAudioPausedForRest.value = false
+                _audioDurationMs.value = engine.timelineDurationMillis()
+                _audioPositionSec.value = 0L
+                onSessionStarted(st, HapticStyle.STANDARD)
+                syncedPlayer.playFrom(0L)
+            } else {
+                stopAudioSyncPlayback()
+                prepareAudioAndDisplay(settings)
+                activeProgramId = null
+                activeRoutineId = null
+                sessionStartedWallMillis = System.currentTimeMillis()
+                val st = engine.startOrgasmSession(
+                    config = clamped,
+                    maxMinutes = settings.maxSessionMinutes,
+                    coach = coach,
+                    enableBreakNudges = settings.enableBreakNudges
+                )
+                onSessionStarted(st, HapticStyle.STANDARD)
+            }
         }
     }
 
@@ -812,7 +901,13 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         val st = if (edgeRestUntilActiveMs > 0L) {
             EdgeRestOverride.apply(raw, edgeRestUntilActiveMs, edgeRestLengthMs).also {
                 // Rest is over: drop the override so the audio's plan shows again.
-                if (raw.totalActiveMillis >= edgeRestUntilActiveMs) edgeRestUntilActiveMs = 0L
+                if (raw.totalActiveMillis >= edgeRestUntilActiveMs) {
+                    edgeRestUntilActiveMs = 0L
+                    if (_linkedAudioPausedForRest.value && isAudioSyncActive() && raw.phase != SessionPhase.PAUSED && raw.phase != SessionPhase.COMPLETE) {
+                        _linkedAudioPausedForRest.value = false
+                        syncedPlayer.playFrom(engine.timelinePositionMillis())
+                    }
+                }
             }
         } else {
             raw
@@ -847,8 +942,13 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         val st = engine.recordEdge()
         if (isAudioSyncActive() && st.phase != SessionPhase.COMPLETE && st.phase != SessionPhase.PAUSED) {
             // Stop the pace for a rest, overriding the audio's plan, then pick back up with it.
-            edgeRestLengthMs = _edgeRestSec.value * 1000L
+            val restSec = if (st.mode == SessionMode.ORGASM) _orgasmConfig.value.edgeRestSec else _edgeRestSec.value
+            edgeRestLengthMs = restSec * 1000L
             edgeRestUntilActiveMs = st.totalActiveMillis + edgeRestLengthMs
+            if (st.mode == SessionMode.ORGASM && _orgasmConfig.value.pauseAudioOnEdgeRest) {
+                syncedPlayer.pause()
+                _linkedAudioPausedForRest.value = true
+            }
             lastPhaseObserved = SessionPhase.REST
             publish(st, force = true)
             cueController.triggerEdgeTapCue(_audioCuesEnabled.value)
@@ -887,7 +987,9 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
                 cueController.triggerPhaseCue(st.phase, activeHapticStyle, _audioCuesEnabled.value)
             }
             cueController.startObservingAudioDevices()
-            if (isAudioSyncActive()) syncedPlayer.playFrom(engine.timelinePositionMillis())
+            if (isAudioSyncActive() && !_linkedAudioPausedForRest.value) {
+                syncedPlayer.playFrom(engine.timelinePositionMillis())
+            }
             if (sessionLoopJob?.isActive != true || checkpointLoopJob?.isActive != true) {
                 startLoops(activeHapticStyle)
             }
@@ -1022,6 +1124,26 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         sessionPrefs.edit().putInt(PREF_EDGE_REST, v).apply()
     }
 
+    /** Jumps an Orgasm Mode session straight to its release climb / peak hold. */
+    fun skipToRelease() {
+        val (st, seekTargetMs) = engine.skipToRelease()
+        edgeRestUntilActiveMs = 0L
+        if (_linkedAudioPausedForRest.value && isAudioSyncActive()) {
+            _linkedAudioPausedForRest.value = false
+        }
+        if (seekTargetMs != null && isAudioSyncActive()) {
+            syncedPlayer.playFrom(seekTargetMs)
+        }
+        syncStateAndCues(st, HapticStyle.STRONG)
+    }
+
+    /** Nudges live pace scale in percent (clamped 80..120). */
+    fun nudgeTempoScale(deltaPercent: Int) {
+        val cur = engine.currentState.tempoScalePercent
+        val st = engine.setTempoScale(cur + deltaPercent)
+        publish(st, force = true)
+    }
+
     /**
      * Moves a Sync to audio session to [positionMs] in the track. The pace jumps to the plan
      * at that spot, and any Edge rest ends. While paused, the track starts there on resume.
@@ -1031,6 +1153,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         val before = engine.currentState.phase
         val st = engine.seekTimeline(positionMs)
         edgeRestUntilActiveMs = 0L
+        _linkedAudioPausedForRest.value = false
         if (before == SessionPhase.PAUSED || st.phase == SessionPhase.PAUSED) {
             publish(st, force = true)
             return
@@ -1048,6 +1171,10 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
     fun endEdgeRestNow() {
         if (edgeRestUntilActiveMs == 0L) return
         edgeRestUntilActiveMs = 0L
+        if (_linkedAudioPausedForRest.value && isAudioSyncActive()) {
+            _linkedAudioPausedForRest.value = false
+            syncedPlayer.playFrom(engine.timelinePositionMillis())
+        }
         syncStateAndCues(engine.advanceTime(), activeHapticStyle)
     }
 
@@ -1270,6 +1397,7 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun flushAndPauseOnLockSync() {
         // The player stays loaded so resuming after unlock picks up at the same spot.
+        stopPreviewPaceHaptics()
         syncedPlayer.pause()
         audioSyncJob?.cancel()
         if (_audioSync.value is AudioSyncUiState.Working) _audioSync.value = AudioSyncUiState.Idle
@@ -1301,10 +1429,65 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun loadOrgasmConfig(): OrgasmConfig {
+        val pace = runCatching {
+            OrgasmPace.valueOf(sessionPrefs.getString(PREF_MODE_PACE, OrgasmPace.STEADY.name).orEmpty())
+        }.getOrDefault(OrgasmPace.STEADY)
+        val rhythm = runCatching {
+            TempoPattern.valueOf(sessionPrefs.getString(PREF_MODE_RHYTHM, TempoPattern.WAVE.name).orEmpty())
+        }.getOrDefault(TempoPattern.WAVE)
+        val hold = runCatching {
+            PeakHoldMode.valueOf(sessionPrefs.getString(PREF_MODE_HOLD, PeakHoldMode.MIN_5.name).orEmpty())
+        }.getOrDefault(PeakHoldMode.MIN_5)
+        return OrgasmConfig(
+            pace = pace,
+            edgesFirst = sessionPrefs.getInt(PREF_MODE_EDGES, 2),
+            edgeRhythm = rhythm,
+            edgeRestSec = sessionPrefs.getInt(PREF_MODE_REST, OrgasmPlan.EDGE_REST_SEC),
+            customWarmupSec = sessionPrefs.getInt(PREF_MODE_WARMUP, 120),
+            customEdgeBuildSec = sessionPrefs.getInt(PREF_MODE_BUILD, 90),
+            customReleaseSec = sessionPrefs.getInt(PREF_MODE_CLIMB, 180),
+            customBaseBpm = sessionPrefs.getInt(PREF_MODE_BASE, 56),
+            customPeakBpm = sessionPrefs.getInt(PREF_MODE_PEAK, 124),
+            peakHoldMode = hold,
+            pauseAudioOnEdgeRest = sessionPrefs.getBoolean(PREF_MODE_PAUSE_AUDIO, false),
+            useLinkedAudio = sessionPrefs.getBoolean(PREF_MODE_LINK_AUDIO, false)
+        ).clamped()
+    }
+
+    private fun persistOrgasmConfig(c: OrgasmConfig) {
+        sessionPrefs.edit()
+            .putString(PREF_MODE_PACE, c.pace.name)
+            .putInt(PREF_MODE_EDGES, c.edgesFirst)
+            .putString(PREF_MODE_RHYTHM, c.edgeRhythm.name)
+            .putInt(PREF_MODE_REST, c.edgeRestSec)
+            .putInt(PREF_MODE_WARMUP, c.customWarmupSec)
+            .putInt(PREF_MODE_BUILD, c.customEdgeBuildSec)
+            .putInt(PREF_MODE_CLIMB, c.customReleaseSec)
+            .putInt(PREF_MODE_BASE, c.customBaseBpm)
+            .putInt(PREF_MODE_PEAK, c.customPeakBpm)
+            .putString(PREF_MODE_HOLD, c.peakHoldMode.name)
+            .putBoolean(PREF_MODE_PAUSE_AUDIO, c.pauseAudioOnEdgeRest)
+            .putBoolean(PREF_MODE_LINK_AUDIO, c.useLinkedAudio)
+            .apply()
+    }
+
     private companion object {
         const val PREF_CLICK = "pace_click"
         const val PREF_HAPTICS = "haptics_mode"
         const val PREF_EDGE_REST = "tap_rest_sec"
         const val PREF_AROUSAL_PACE = "pace_follows_level"
+        const val PREF_MODE_PACE = "finish_pace"
+        const val PREF_MODE_EDGES = "finish_count"
+        const val PREF_MODE_RHYTHM = "finish_rhythm"
+        const val PREF_MODE_REST = "finish_rest_sec"
+        const val PREF_MODE_WARMUP = "finish_warmup_sec"
+        const val PREF_MODE_BUILD = "finish_build_sec"
+        const val PREF_MODE_CLIMB = "finish_climb_sec"
+        const val PREF_MODE_BASE = "finish_base_bpm"
+        const val PREF_MODE_PEAK = "finish_peak_bpm"
+        const val PREF_MODE_HOLD = "finish_hold_mode"
+        const val PREF_MODE_PAUSE_AUDIO = "finish_pause_track"
+        const val PREF_MODE_LINK_AUDIO = "finish_link_track"
     }
 }

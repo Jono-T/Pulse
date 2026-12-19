@@ -1,5 +1,6 @@
 package com.example.ui.edge
 
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,7 +48,10 @@ fun AudioSyncCard(
     onSaveEditedPacing: (List<com.example.engine.AiPaceSegment>) -> Unit = {},
     onPreviewAt: (Long) -> Unit = {},
     onPausePreview: () -> Unit = {},
-    previewPosition: () -> Long? = { null }
+    previewPosition: () -> Long? = { null },
+    onPreviewPace: (bpm: Int, isRelease: Boolean, enabled: Boolean) -> Unit = { _, _, _ -> },
+    onStopPreviewPace: () -> Unit = {},
+    onUseInOrgasmMode: () -> Unit = {}
 ) {
     var showEditor by remember { mutableStateOf(false) }
     // Track picked for "Use my own pacing" (null = the current track), and whether the paste dialog is open.
@@ -58,6 +62,9 @@ fun AudioSyncCard(
     val suppressNextStopLock = LocalSuppressNextStopLock.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             val name = runCatching {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                     if (c.moveToFirst()) c.getString(0) else null
@@ -184,13 +191,21 @@ fun AudioSyncCard(
                             onDismiss = { showEditor = false },
                             onPlayFrom = onPreviewAt,
                             onPausePlayback = onPausePreview,
-                            playbackPosition = previewPosition
+                            playbackPosition = previewPosition,
+                            onPreviewPace = onPreviewPace,
+                            onStopPreviewPace = onStopPreviewPace
                         )
                     }
                     Button(onClick = onStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start_audio_sync_button")) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text("Start synced session")
+                    }
+                    FilledTonalButton(
+                        onClick = onUseInOrgasmMode,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("use_in_orgasm_mode_button")
+                    ) {
+                        Text("Use in Orgasm Mode")
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = launchPicker) { Text("Change track") }
@@ -252,7 +267,7 @@ private fun AnalysisFormatDialog(onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
                 )
                 Text(
-                    "Times are seconds (12.5) or m:ss (1:23.5). phase is build (keep going), rest (stop) or hold (stay still at the edge). intensity runs from 0 (slowest) to 1 (fastest), or give bpm (45 to 150) instead. Parts of the track the pace plan doesn't cover follow the voice. With only a transcript, Pulse plans the pace from it as usual.",
+                    "Times are seconds (12.5) or m:ss (1:23.5). phase is build (keep going), rest (stop), hold (stay still at the edge) or release (final climb / peak). intensity runs from 0 (slowest) to 1 (fastest), or give bpm (45 to 150) instead. Parts of the track the pace plan doesn't cover follow the voice. With only a transcript, Pulse plans the pace from it as usual.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
