@@ -53,6 +53,10 @@ interface PulseEntryDao {
     @Query("SELECT * FROM pulse_entries WHERE id = :id LIMIT 1")
     suspend fun getEntryDetailsOnce(id: String): EntryWithDetails?
 
+    @Transaction
+    @Query("SELECT * FROM pulse_entries WHERE contextType != 'EDGE_SESSION' ORDER BY timestampMillis DESC LIMIT 1")
+    suspend fun getLatestManualEntryDetails(): EntryWithDetails?
+
     @Query("SELECT * FROM pulse_entries ORDER BY timestampMillis DESC")
     suspend fun getAllEntriesOnce(): List<PulseEntryEntity>
 

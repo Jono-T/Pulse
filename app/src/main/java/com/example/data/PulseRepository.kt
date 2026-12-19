@@ -156,6 +156,10 @@ class PulseRepository(
     private fun PulseEntryEntity.rollupKey(): String? =
         if (contextType == "EDGE_SESSION") null else SeedData.currentDayKey(timestampMillis)
 
+    /** Most recent hand-logged entry (Edge sessions excluded), used by "Same as last time". */
+    suspend fun getLatestManualEntry(): EntryWithDetails? =
+        ensureSeeded().entryDao().getLatestManualEntryDetails()
+
     suspend fun createCustomTag(name: String, colorHex: String = "#2DD4BF"): TagEntity {
         val db = ensureSeeded()
         val tag = TagEntity(

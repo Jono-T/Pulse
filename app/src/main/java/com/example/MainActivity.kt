@@ -621,7 +621,8 @@ private fun PulseUnlockedApp(
             onDismiss = {
                 showComposer = false
                 editingEntry = null
-            }
+            },
+            loadLastEntry = { vaultVm.repository.getLatestManualEntry() }
         )
     }
 
