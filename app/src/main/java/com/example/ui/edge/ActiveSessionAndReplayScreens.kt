@@ -265,7 +265,7 @@ fun ActiveSessionScreen(
             }
 
             if (state.breakNudgeMessage != null && !isBlackout) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -292,7 +292,7 @@ fun ActiveSessionScreen(
             }
 
             if (state.currentCardTitle != null && !isBlackout) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(state.currentCardTitle, style = MaterialTheme.typography.titleMedium, color = accentColor)
                         Text(state.currentCardInstruction ?: "", style = MaterialTheme.typography.bodyMedium)
@@ -492,7 +492,7 @@ private fun AudioTrackCard(
     var dragSec by remember { mutableStateOf<Float?>(null) }
     val shownSec = dragSec?.toLong() ?: positionSec.coerceIn(0L, durationSec)
     val note = notes.lastOrNull { it.first <= shownSec * 1000L }?.second
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Text(
                 "♪ $trackName",
@@ -725,7 +725,7 @@ private fun PostSessionReviewScreen(
                         containerColor = if (outcome == FinishOutcome.ALLOWED) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant
+                            MaterialTheme.colorScheme.surfaceContainerHighest
                         }
                     )
                 ) {
@@ -759,7 +759,7 @@ private fun PostSessionReviewScreen(
 
             // Adaptive Coach Takeaway
             if (state.coachTakeaway != null) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Adaptive Coach Takeaway", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                         Text(state.coachTakeaway, style = MaterialTheme.typography.bodyMedium)
@@ -768,7 +768,7 @@ private fun PostSessionReviewScreen(
             }
 
             // Guardrail Note
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
                 Text(
                     stringResource(R.string.pelvic_discomfort_note),
                     style = MaterialTheme.typography.bodyMedium,
@@ -777,7 +777,7 @@ private fun PostSessionReviewScreen(
             }
 
             if (awaitingSave) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Quick-Tag Session", style = MaterialTheme.typography.titleMedium)
                         Text("Focus: $focus / 5", style = MaterialTheme.typography.bodyMedium)
@@ -816,7 +816,7 @@ private fun PostSessionReviewScreen(
                 }
             } else {
                 // Session Replay & Overlay Comparison
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Session Replay & Overlay Compare", style = MaterialTheme.typography.titleMedium)
                         val eventsForChart = if (replayEvents.isNotEmpty()) replayEvents else state.events.map {

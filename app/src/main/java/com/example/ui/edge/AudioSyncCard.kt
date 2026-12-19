@@ -103,7 +103,7 @@ fun AudioSyncCard(
         picker.launch(arrayOf("audio/*"))
     }
 
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Sync to audio", style = MaterialTheme.typography.titleMedium)
             when (state) {
