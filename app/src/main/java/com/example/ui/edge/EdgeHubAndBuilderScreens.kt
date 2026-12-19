@@ -171,7 +171,7 @@ private fun EdgeTrainTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
                 Text(
                     stringResource(R.string.pelvic_discomfort_note),
                     style = MaterialTheme.typography.bodyMedium,
@@ -195,7 +195,7 @@ private fun EdgeTrainTab(
         }
 
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -256,7 +256,7 @@ private fun EdgeTrainTab(
 
         item {
             val effOdds = if (useOdds) oddsPercent else -1
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Guided Intervals", style = MaterialTheme.typography.titleMedium)
                     Row(
@@ -287,7 +287,7 @@ private fun EdgeTrainTab(
 
         item {
             val effOdds = if (useOdds) oddsPercent else -1
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Challenge Deck (${cards.count { it.isEnabled }} active)", style = MaterialTheme.typography.titleMedium)
@@ -329,7 +329,7 @@ private fun EdgeTrainTab(
 
         items(programs, key = { it.levelId }) { prog ->
             val effOdds = if (useOdds) oddsPercent else -1
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -352,7 +352,7 @@ private fun EdgeTrainTab(
             Text("Local Achievements", style = MaterialTheme.typography.titleMedium)
         }
         items(achievements, key = { it.id }) { ach ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -380,7 +380,7 @@ private fun ProtocolsTab(onStartProtocol: (ProtocolType, DifficultyPreset, Int) 
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         items(ProtocolType.entries) { proto ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(proto.label, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
                     Text(proto.summary, style = MaterialTheme.typography.bodyMedium)
@@ -438,7 +438,7 @@ private fun CustomBuilderTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Custom Session Builder", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Routine Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -521,7 +521,7 @@ private fun CustomBuilderTab(
         }
 
         items(routines, key = { it.id }) { routine ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(routine.name, style = MaterialTheme.typography.titleMedium)
                     Text(routine.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -589,7 +589,7 @@ private fun KegelTrainerTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Standalone Kegel Trainer", style = MaterialTheme.typography.titleLarge)
                     Text(
@@ -610,7 +610,7 @@ private fun KegelTrainerTab(
             Text("Recent Kegel Sessions (${kegelHistory.size})", style = MaterialTheme.typography.titleMedium)
         }
         items(kegelHistory.take(10), key = { it.id }) { k ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Row(modifier = Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(k.routineName, style = MaterialTheme.typography.bodyLarge)
                     Text("${k.completedReps} reps • ${k.durationSec}s", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
@@ -673,7 +673,7 @@ private fun ChallengesAndPartnerTab(
             }
         } else {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Start Multi-Day or Partner Challenge", style = MaterialTheme.typography.titleMedium)
                         OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Challenge Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -708,7 +708,7 @@ private fun ChallengesAndPartnerTab(
             }
             item {
                 val r = routines.first()
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Hand device over after locking routine & hidden odds", style = MaterialTheme.typography.bodyMedium)
                         Button(onClick = { onStartPartnerSession(r, initialOdds, true) }) {

@@ -205,7 +205,7 @@ private fun PartEditorCard(
     onDelete: () -> Unit
 ) {
     // Capped and scrollable so the parts list below always keeps room on small phones.
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -88,10 +88,15 @@ class VaultConfigStore(private val context: Context) {
             isLegacyPassphraseVault = (prefs[Keys.LEGACY_STRICT_MODE] ?: false) ||
                 (prefs[Keys.LEGACY_PASSPHRASE_ONLY] ?: false),
             activeKeyAlias = prefs[Keys.ACTIVE_KEY_ALIAS] ?: KeystoreManager.KEY_ALIAS,
-            themePreset = prefs[Keys.THEME_PRESET]?.let { runCatching { ThemePreset.valueOf(it) }.getOrNull() }
-                ?: ThemePreset.OBSIDIAN_VAULT,
-            accentPalette = prefs[Keys.ACCENT_PALETTE]?.let { runCatching { AccentPalette.valueOf(it) }.getOrNull() }
-                ?: AccentPalette.SURGICAL_TEAL,
+            themePreset = ThemePreset.fromStored(prefs[Keys.THEME_PRESET]) ?: ThemePreset.SYSTEM_AUTO,
+            // A theme saved before the Material You restyle moves to wallpaper colours; any choice
+            // made since is kept as is.
+            accentPalette = if (ThemePreset.isLegacyName(prefs[Keys.THEME_PRESET])) {
+                AccentPalette.DYNAMIC
+            } else {
+                prefs[Keys.ACCENT_PALETTE]?.let { runCatching { AccentPalette.valueOf(it) }.getOrNull() }
+                    ?: AccentPalette.DYNAMIC
+            },
             activeAlias = prefs[Keys.ACTIVE_ALIAS]?.let { runCatching { LauncherAlias.valueOf(it) }.getOrNull() }
                 ?: LauncherAlias.PULSE
         )

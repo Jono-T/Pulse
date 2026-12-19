@@ -3,7 +3,13 @@ package com.example.ui.insights
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -22,6 +29,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -35,6 +43,8 @@ import com.example.security.SecurityCheck
 import com.example.ui.components.LocalSuppressNextStopLock
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemePreset
+import com.example.ui.theme.pulseColorScheme
+import com.example.ui.theme.supportsDynamicColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,7 +106,7 @@ fun InsightsScreen(
 
         if (!isEdgeModeHidden) {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Control Score Trajectory", style = MaterialTheme.typography.titleMedium)
                         if (weeklyRollups.isEmpty()) {
@@ -124,7 +134,7 @@ fun InsightsScreen(
             }
 
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Time-to-Edge Distribution", style = MaterialTheme.typography.titleMedium)
                         HistogramBarChart(
@@ -142,7 +152,7 @@ fun InsightsScreen(
             }
 
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Recovery & Timing Trend", style = MaterialTheme.typography.titleMedium)
                         if (coachModel != null && coachModel.sampleCount > 0) {
@@ -164,7 +174,7 @@ fun InsightsScreen(
             }
 
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Technique Effectiveness & Best Conditions", style = MaterialTheme.typography.titleMedium)
                         Text("Best Time Window: $bestTimeOfDay", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
@@ -290,7 +300,7 @@ fun SettingsAndSecurityScreen(
 
         // Live Security Audit Panel
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Security Status", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     if (auditReport == null) {
@@ -320,36 +330,18 @@ fun SettingsAndSecurityScreen(
             item { SavedAnalysesCard(savedAnalyses, onDeleteSavedAnalysis, onClearSavedAnalyses, onExportSavedAnalysis) }
         }
 
-        // Customizable Theme Studio
+        // Material You theme picker
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Theme & Accent", style = MaterialTheme.typography.titleMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemePreset.entries.forEach { preset ->
-                            FilterChip(
-                                selected = config.themePreset == preset,
-                                onClick = { onUpdateTheme(preset, config.accentPalette) },
-                                label = { Text(preset.label) }
-                            )
-                        }
-                    }
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AccentPalette.entries.forEach { acc ->
-                            FilterChip(
-                                selected = config.accentPalette == acc,
-                                onClick = { onUpdateTheme(config.themePreset, acc) },
-                                label = { Text(acc.label) }
-                            )
-                        }
-                    }
-                }
-            }
+            ThemeStudioCard(
+                preset = config.themePreset,
+                accent = config.accentPalette,
+                onUpdateTheme = onUpdateTheme
+            )
         }
 
         // Discreet Launcher Alias Switcher
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Discreet Launcher Icon & Name", style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -367,7 +359,7 @@ fun SettingsAndSecurityScreen(
 
         // Edge Mode Privacy & Guardrail Settings
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Edge Mode Controls & Discretion", style = MaterialTheme.typography.titleMedium)
                     SettingSwitchRow(
@@ -409,7 +401,7 @@ fun SettingsAndSecurityScreen(
 
         // Password-Encrypted .pulsevault v3 Export / Import
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Manual Encrypted Archive (.pulsevault v3)", style = MaterialTheme.typography.titleMedium)
                     Text(
@@ -514,3 +506,106 @@ private fun SecurityCheckRow(check: SecurityCheck) {
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThemeStudioCard(
+    preset: ThemePreset,
+    accent: AccentPalette,
+    onUpdateTheme: (ThemePreset, AccentPalette) -> Unit
+) {
+    // "Wallpaper" falls back to teal before Android 12, so it's only offered where it works.
+    val accents = remember { AccentPalette.entries.filter { it != AccentPalette.DYNAMIC || supportsDynamicColor } }
+    val shownAccent = if (accent == AccentPalette.DYNAMIC && !supportsDynamicColor) AccentPalette.SURGICAL_TEAL else accent
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Appearance", style = MaterialTheme.typography.titleMedium)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                ThemePreset.entries.forEachIndexed { i, p ->
+                    SegmentedButton(
+                        selected = preset == p,
+                        onClick = { onUpdateTheme(p, accent) },
+                        shape = SegmentedButtonDefaults.itemShape(index = i, count = ThemePreset.entries.size),
+                        label = { Text(p.label, maxLines = 1) }
+                    )
+                }
+            }
+            Text("Colour", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                accents.forEach { acc ->
+                    AccentSwatch(
+                        accent = acc,
+                        dark = preset.isDarkDefault ?: isSystemInDarkTheme(),
+                        selected = shownAccent == acc,
+                        onClick = { onUpdateTheme(preset, acc) }
+                    )
+                }
+            }
+            if (shownAccent == AccentPalette.DYNAMIC) {
+                Text(
+                    "Colours come from your wallpaper and update when it changes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+/** A Material You style colour swatch: the scheme's primary, secondary and tertiary in one circle. */
+@Composable
+private fun AccentSwatch(accent: AccentPalette, dark: Boolean, selected: Boolean, onClick: () -> Unit) {
+    val scheme = pulseColorScheme(ThemePreset.SYSTEM_AUTO, accent, dark)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .clip(MaterialTheme.shapes.medium)
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .padding(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(MaterialTheme.shapes.large)
+                .background(scheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(modifier = Modifier.size(40.dp).clip(CircleShape)) {
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxWidth().weight(1f).background(scheme.primary))
+                    Row(Modifier.fillMaxWidth().weight(1f)) {
+                        Box(Modifier.fillMaxHeight().weight(1f).background(scheme.secondaryContainer))
+                        Box(Modifier.fillMaxHeight().weight(1f).background(scheme.tertiary))
+                    }
+                }
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            tint = scheme.onPrimaryContainer,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            accent.label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+

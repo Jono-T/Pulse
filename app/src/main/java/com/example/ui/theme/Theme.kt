@@ -1,124 +1,73 @@
 package com.example.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
+/** Material 3 shape scale. */
 val PulseShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp)
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
-fun buildPulseColorScheme(
-    preset: ThemePreset,
-    accent: AccentPalette,
-    systemDark: Boolean
-): ColorScheme {
-    val isDark = preset.isDarkDefault ?: systemDark
-    return when {
-        preset == ThemePreset.BLACKOUT_OLED -> darkColorScheme(
-            primary = accent.primaryDark.copy(alpha = 0.72f),
-            onPrimary = OledBlack,
-            primaryContainer = OledDimSurface,
-            onPrimaryContainer = OledDimText,
-            secondary = accent.secondary.copy(alpha = 0.65f),
-            onSecondary = OledBlack,
-            background = OledBlack,
-            onBackground = OledDimText,
-            surface = OledBlack,
-            onSurface = OledDimText,
-            surfaceVariant = OledDimSurface,
-            onSurfaceVariant = Color(0xFF484F58),
-            outline = Color(0xFF1A1E24),
-            error = Color(0xFFCF6679)
-        )
-        isDark && preset == ThemePreset.MIDNIGHT_INDIGO -> darkColorScheme(
-            primary = accent.primaryDark,
-            onPrimary = Color(0xFF061114),
-            primaryContainer = accent.primaryDark.copy(alpha = 0.16f),
-            onPrimaryContainer = accent.primaryDark,
-            secondary = accent.secondary,
-            onSecondary = Color(0xFF111827),
-            background = MidnightBackground,
-            onBackground = ObsidianOnSurface,
-            surface = MidnightSurface,
-            onSurface = ObsidianOnSurface,
-            surfaceVariant = MidnightSurfaceVariant,
-            onSurfaceVariant = ObsidianOnSurfaceVariant,
-            outline = Color(0xFF283354),
-            error = Color(0xFFF87171)
-        )
-        isDark -> darkColorScheme(
-            primary = accent.primaryDark,
-            onPrimary = Color(0xFF061114),
-            primaryContainer = accent.primaryDark.copy(alpha = 0.16f),
-            onPrimaryContainer = accent.primaryDark,
-            secondary = accent.secondary,
-            onSecondary = Color(0xFF111827),
-            background = ObsidianBackground,
-            onBackground = ObsidianOnSurface,
-            surface = ObsidianSurface,
-            onSurface = ObsidianOnSurface,
-            surfaceVariant = ObsidianSurfaceVariant,
-            onSurfaceVariant = ObsidianOnSurfaceVariant,
-            outline = ObsidianOutline,
-            error = Color(0xFFF87171)
-        )
-        preset == ThemePreset.WARM_SAGE -> lightColorScheme(
-            primary = accent.primaryLight,
-            onPrimary = Color.White,
-            primaryContainer = accent.primaryLight.copy(alpha = 0.12f),
-            onPrimaryContainer = accent.primaryLight,
-            secondary = accent.secondary,
-            onSecondary = Color(0xFF111827),
-            background = SageBackground,
-            onBackground = StoneOnSurface,
-            surface = SageSurface,
-            onSurface = StoneOnSurface,
-            surfaceVariant = SageSurfaceVariant,
-            onSurfaceVariant = StoneOnSurfaceVariant,
-            outline = Color(0xFFC5D2CA),
-            error = Color(0xFFDC2626)
-        )
-        else -> lightColorScheme(
-            primary = accent.primaryLight,
-            onPrimary = Color.White,
-            primaryContainer = accent.primaryLight.copy(alpha = 0.12f),
-            onPrimaryContainer = accent.primaryLight,
-            secondary = accent.secondary,
-            onSecondary = Color(0xFF111827),
-            background = StoneBackground,
-            onBackground = StoneOnSurface,
-            surface = StoneSurface,
-            onSurface = StoneOnSurface,
-            surfaceVariant = StoneSurfaceVariant,
-            onSurfaceVariant = StoneOnSurfaceVariant,
-            outline = StoneOutline,
-            error = Color(0xFFDC2626)
-        )
+/** Wallpaper-based colour needs Android 12 (API 31). */
+val supportsDynamicColor: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+/** Whether the app is currently drawn dark, for code that sets system bar icon colours. */
+val LocalPulseIsDark = compositionLocalOf { false }
+
+/** Pushes every surface of a dark scheme to true black for OLED screens. */
+private fun ColorScheme.toOledBlack(): ColorScheme = copy(
+    background = OledBlack,
+    surface = OledBlack,
+    surfaceDim = OledBlack,
+    surfaceContainerLowest = OledBlack,
+    surfaceContainerLow = Color(0xFF0B0B0C),
+    surfaceContainer = Color(0xFF111113),
+    surfaceContainerHigh = Color(0xFF19191B),
+    surfaceContainerHighest = Color(0xFF222225),
+    surfaceBright = Color(0xFF26262A),
+    surfaceVariant = Color(0xFF1E1F22)
+)
+
+@Composable
+fun pulseColorScheme(preset: ThemePreset, accent: AccentPalette, dark: Boolean): ColorScheme {
+    val base = if (accent == AccentPalette.DYNAMIC && supportsDynamicColor) {
+        val context = LocalContext.current
+        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else {
+        accent.seedScheme(dark)
     }
+    return if (preset == ThemePreset.BLACKOUT_OLED) base.toOledBlack() else base
 }
 
 @Composable
 fun PulseTheme(
-    preset: ThemePreset = ThemePreset.OBSIDIAN_VAULT,
-    accent: AccentPalette = AccentPalette.SURGICAL_TEAL,
+    preset: ThemePreset = ThemePreset.SYSTEM_AUTO,
+    accent: AccentPalette = AccentPalette.DYNAMIC,
     content: @Composable () -> Unit
 ) {
-    val systemDark = isSystemInDarkTheme()
-    val scheme = buildPulseColorScheme(preset, accent, systemDark)
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = PulseTypography,
-        shapes = PulseShapes,
-        content = content
-    )
+    val dark = preset.isDarkDefault ?: isSystemInDarkTheme()
+    CompositionLocalProvider(LocalPulseIsDark provides dark) {
+        MaterialTheme(
+            colorScheme = pulseColorScheme(preset, accent, dark),
+            typography = PulseTypography,
+            shapes = PulseShapes,
+            content = content
+        )
+    }
 }

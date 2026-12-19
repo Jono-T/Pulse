@@ -126,7 +126,7 @@ fun OverviewScreen(
         if (promptExportBanner) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f))
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -146,7 +146,7 @@ fun OverviewScreen(
         if (pendingCheckpoint != null && !settings.isEdgeModeHidden) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Interrupted Session Found", style = MaterialTheme.typography.titleMedium)
@@ -201,7 +201,7 @@ fun OverviewScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onStartPinnedRoutine(routine) },
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
@@ -228,7 +228,7 @@ fun OverviewScreen(
 
         if (!settings.isEdgeModeHidden && activeChallenge != null) {
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Active Challenge: ${activeChallenge.title}", style = MaterialTheme.typography.titleMedium)
                         Text(
@@ -252,7 +252,7 @@ fun OverviewScreen(
                 Text("Weekly Quests", style = MaterialTheme.typography.titleMedium)
             }
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         quests.forEach { q ->
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -295,7 +295,7 @@ fun OverviewScreen(
 private fun MetricTile(label: String, value: String, modifier: Modifier = Modifier) {
     Card(
         modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(value, style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
@@ -313,7 +313,7 @@ private fun MonthlyCadenceHeatmap(activeDays: Set<String>) {
             SeedData.currentDayKey(c.timeInMillis) to c.get(Calendar.DAY_OF_MONTH)
         }
     }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("28-Day Cadence Heatmap", style = MaterialTheme.typography.titleMedium)
             for (row in 0 until 4) {
@@ -329,8 +329,8 @@ private fun MonthlyCadenceHeatmap(activeDays: Set<String>) {
                                 .size(34.dp)
                                 .clip(MaterialTheme.shapes.small)
                                 .background(
-                                    if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                                    else MaterialTheme.colorScheme.surfaceVariant
+                                    if (active) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -459,7 +459,7 @@ private fun HistorySummaryCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -519,7 +519,7 @@ fun EntryDetailDialog(
                 )
                 details.edgeSession?.let { es ->
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
                         shape = MaterialTheme.shapes.small
                     ) {
                         Column(
@@ -554,7 +554,7 @@ fun EntryDetailDialog(
                 }
                 if (details.entry.notes.isNotBlank()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
                         shape = MaterialTheme.shapes.small
                     ) {
                         Text(

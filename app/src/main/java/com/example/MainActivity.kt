@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -15,6 +16,7 @@ import android.view.KeyEvent
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
@@ -51,6 +53,7 @@ import com.example.ui.lock.VaultLockGateScreen
 import com.example.ui.overview.EntryDetailDialog
 import com.example.ui.overview.HistoryScreen
 import com.example.ui.overview.OverviewScreen
+import com.example.ui.theme.LocalPulseIsDark
 import com.example.ui.theme.PulseTheme
 import kotlinx.coroutines.launch
 
@@ -160,9 +163,19 @@ class MainActivity : FragmentActivity() {
 
             val activeConfig = config
             PulseTheme(
-                preset = activeConfig?.themePreset ?: com.example.ui.theme.ThemePreset.OBSIDIAN_VAULT,
-                accent = activeConfig?.accentPalette ?: com.example.ui.theme.AccentPalette.SURGICAL_TEAL
+                preset = activeConfig?.themePreset ?: com.example.ui.theme.ThemePreset.SYSTEM_AUTO,
+                accent = activeConfig?.accentPalette ?: com.example.ui.theme.AccentPalette.DYNAMIC
             ) {
+                // Status and navigation bar icons follow the app's own light/dark choice, which
+                // can differ from the system's.
+                val appIsDark = LocalPulseIsDark.current
+                DisposableEffect(appIsDark) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { appIsDark },
+                        navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { appIsDark }
+                    )
+                    onDispose {}
+                }
                 if (activeConfig == null) {
                     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {}
                 } else if (!isUnlocked) {
@@ -430,15 +443,15 @@ private fun PulseUnlockedApp(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
                 if (currentTab == PulseTab.OVERVIEW || currentTab == PulseTab.HISTORY) {
-                    FloatingActionButton(
+                    ExtendedFloatingActionButton(
                         onClick = {
                             editingEntry = null
                             showComposer = true
                         },
+                        icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                        text = { Text(stringResource(R.string.log_entry_cta)) },
                         modifier = Modifier.testTag("fab_new_entry")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.log_entry_cta))
-                    }
+                    )
                 }
             },
             bottomBar = {
