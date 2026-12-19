@@ -59,7 +59,8 @@ enum class SessionMode(val label: String) {
     PROGRAM("Program"),
     CUSTOM("Custom Routine"),
     PARTNER("Partner Pass & Play"),
-    AUDIO_SYNC("Audio Sync")
+    AUDIO_SYNC("Audio Sync"),
+    ORGASM("Orgasm Mode")
 }
 
 enum class ProtocolType(val label: String, val summary: String) {
@@ -98,7 +99,8 @@ enum class FinishOutcome(val label: String) {
     ALLOWED("Finish Allowed"),
     DENIED("Not This Time"),
     LOST_CONTROL("Lost Control"),
-    NOT_USED("Not Used")
+    NOT_USED("Not Used"),
+    ORGASM("Orgasm")
 }
 
 @Serializable

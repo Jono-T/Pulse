@@ -77,7 +77,7 @@ data class EdgeSessionEntity(
     val avgTimeToEdgeSec: Int,
     val avgRecoverySec: Int,
     val controlScore: Int,
-    val finishOutcome: String, // ALLOWED, DENIED, LOST_CONTROL, NOT_USED
+    val finishOutcome: String, // ALLOWED, DENIED, LOST_CONTROL, NOT_USED, ORGASM
     val oddsAtStart: Int,
     val oddsHidden: Boolean,
     val focusScore: Int?,
@@ -95,7 +95,7 @@ data class EdgeSessionEntity(
 data class EdgeEventEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val sessionId: String,
-    val type: String, // EDGE, CLOSE_CALL, PAUSE, RESUME, PHASE_CHANGE, CARD_DRAWN, BREATH_CYCLE, KEGEL_HOLD, AROUSAL_SAMPLE, LOST_CONTROL
+    val type: String, // EDGE, CLOSE_CALL, PAUSE, RESUME, PHASE_CHANGE, CARD_DRAWN, BREATH_CYCLE, KEGEL_HOLD, AROUSAL_SAMPLE, LOST_CONTROL, ORGASM
     val elapsedMillis: Long,
     val arousalLevel: Int?,
     val payload: String?

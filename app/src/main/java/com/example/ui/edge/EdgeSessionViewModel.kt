@@ -602,6 +602,24 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun startOrgasmSession(pace: OrgasmPace, edgesFirst: Int, settings: VaultFeatureSettingsEntity) {
+        viewModelScope.launch {
+            val coach = repository.getCoachSnapshot()
+            prepareAudioAndDisplay(settings)
+            activeProgramId = null
+            activeRoutineId = null
+            sessionStartedWallMillis = System.currentTimeMillis()
+            val st = engine.startOrgasmSession(
+                pace = pace,
+                edgesFirst = edgesFirst,
+                maxMinutes = settings.maxSessionMinutes,
+                coach = coach,
+                enableBreakNudges = settings.enableBreakNudges
+            )
+            onSessionStarted(st, HapticStyle.STANDARD)
+        }
+    }
+
     fun startDeckSession(cards: List<ChallengeCardEntity>, odds: Int, oddsHidden: Boolean, settings: VaultFeatureSettingsEntity) {
         val enabled = cards.filter { it.isEnabled }.map { it.title to it.instructionText }
         if (enabled.isEmpty()) {
@@ -885,6 +903,12 @@ class EdgeSessionViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onLostControlTap() {
         val st = engine.recordLostControl()
+        publish(st, force = true)
+        onReachedComplete()
+    }
+
+    fun onOrgasmTap() {
+        val st = engine.recordOrgasm()
         publish(st, force = true)
         onReachedComplete()
     }

@@ -46,6 +46,7 @@ fun EdgeModeHubScreen(
     onStartFree: (odds: Int, hidden: Boolean) -> Unit,
     onStartGuided: (DifficultyPreset, TempoPattern, Int, Int, Boolean, ProtocolType?, String?) -> Unit,
     onStartDeck: (Int, Boolean) -> Unit,
+    onStartOrgasm: (OrgasmPace, Int) -> Unit = { _, _ -> },
     onStartRoutine: (RoutineTemplateEntity, Int, Boolean, Boolean) -> Unit,
     onToggleCard: (ChallengeCardEntity) -> Unit,
     onCreateCard: (String, String) -> Unit,
@@ -69,7 +70,7 @@ fun EdgeModeHubScreen(
     pacingEditor: PacingEditorHooks = PacingEditorHooks()
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = listOf("Train", "Protocols", "Builder", "Kegel", "Challenges")
+    val tabs = listOf("Train", "Orgasm", "Protocols", "Builder", "Kegel", "Challenges")
     // Back from an inner tab returns to Train before leaving Edge Mode.
     BackHandler(enabled = subTab != 0) { subTab = 0 }
 
@@ -107,10 +108,11 @@ fun EdgeModeHubScreen(
                 onImportPacingText = onImportPacingText,
                 pacingEditor = pacingEditor
             )
-            1 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
+            1 -> OrgasmModeTab(onStart = onStartOrgasm)
+            2 -> ProtocolsTab(onStartProtocol = { proto, preset, odds ->
                 onStartGuided(preset, TempoPattern.CONSTANT, 5, odds, false, proto, null)
             })
-            2 -> CustomBuilderTab(
+            3 -> CustomBuilderTab(
                 routines = routines,
                 onStartRoutine = onStartRoutine,
                 onSaveRoutine = onSaveRoutine,
@@ -119,17 +121,97 @@ fun EdgeModeHubScreen(
                 onExportRoutine = onExportRoutine,
                 onImportRoutine = onImportRoutine
             )
-            3 -> KegelTrainerTab(
+            4 -> KegelTrainerTab(
                 kegelHistory = kegels,
                 onCompleteKegel = onCompleteKegel
             )
-            4 -> ChallengesAndPartnerTab(
+            5 -> ChallengesAndPartnerTab(
                 activeChallenge = activeChallenge,
                 routines = routines,
                 onStartChallenge = onStartChallenge,
                 onEndChallenge = onEndChallengeWithPin,
                 onStartPartnerSession = { r, odds, hidden -> onStartRoutine(r, odds, hidden, true) }
             )
+        }
+    }
+}
+
+/** Orgasm Mode: a session built to finish, with optional edges first. */
+@Composable
+private fun OrgasmModeTab(onStart: (OrgasmPace, Int) -> Unit) {
+    var pace by rememberSaveable { mutableStateOf(OrgasmPace.STEADY) }
+    var edgesFirst by rememberSaveable { mutableIntStateOf(2) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Orgasm Mode", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "This session is built to finish. Warm up, edge a few times if you like, then the pace " +
+                            "climbs all the way to its peak and stays there. Tap \"I came\" when you finish.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Pace", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OrgasmPace.entries.forEach { p ->
+                            FilterChip(selected = pace == p, onClick = { pace = p }, label = { Text(p.label) })
+                        }
+                    }
+                    Text(pace.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Edges first", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (edgesFirst == 0) "None" else "$edgesFirst",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = edgesFirst.toFloat(),
+                        onValueChange = { edgesFirst = it.roundToInt() },
+                        valueRange = 0f..OrgasmPlan.MAX_EDGES_FIRST.toFloat(),
+                        steps = OrgasmPlan.MAX_EDGES_FIRST - 1
+                    )
+                    Text(
+                        "Tap Edge when you get close and you'll rest for ${OrgasmPlan.EDGE_REST_SEC}s before the next climb.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        item {
+            Button(
+                onClick = { onStart(pace, edgesFirst) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start_orgasm_session_button")
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Start Orgasm Mode (about ${OrgasmPlan.totalMinutes(pace, edgesFirst)} min)")
+            }
         }
     }
 }
