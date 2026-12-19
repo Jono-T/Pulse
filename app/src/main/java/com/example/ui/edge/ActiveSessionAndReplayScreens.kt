@@ -10,6 +10,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.example.engine.UpcomingPhase
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -103,7 +113,8 @@ fun ActiveSessionScreen(
     onSetArousalPace: (Boolean) -> Unit = {},
     linkedAudioPausedForRest: Boolean = false,
     onSkipToRelease: () -> Unit = {},
-    onNudgeTempo: (Int) -> Unit = {}
+    onNudgeTempo: (Int) -> Unit = {},
+    upcomingPhases: List<UpcomingPhase> = emptyList()
 ) {
     val view = LocalView.current
     val activity = LocalActivity.current
@@ -196,6 +207,16 @@ fun ActiveSessionScreen(
         else -> MaterialTheme.colorScheme.onBackground
     }
     val accentColor = if (isBlackout) Color(0xFF1F3A37) else MaterialTheme.colorScheme.primary
+    val darkSurface = isBlackout || isLowLight || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val isReleasing = state.isInReleasePhase || state.isInPeakHold
+    val brightPhaseColor = sessionPhaseColor(state.phase, darkSurface, release = isReleasing)
+    // Blackout keeps the phase hue but sinks it towards black so the panel stays dark.
+    val phaseColor = if (isBlackout) lerp(Color.Black, brightPhaseColor, 0.4f) else brightPhaseColor
+    val phaseTitle = when {
+        state.isInPeakHold -> "Peak hold"
+        state.isInReleasePhase -> "Release climb"
+        else -> state.phase.displayName
+    }
 
     // Halt all Compose animations in Blackout mode for OLED battery discipline
     val pulseScale = if (isBlackout || state.phase == SessionPhase.PAUSED) {
@@ -215,6 +236,14 @@ fun ActiveSessionScreen(
         )
     }
 
+    // Swipe up or down on the ring to set arousal; the level shows big in the ring meanwhile.
+    var dragArousal by remember { mutableStateOf<Int?>(null) }
+    val hapticFeedback = LocalHapticFeedback.current
+    val swipeStepPx = with(LocalDensity.current) { AROUSAL_SWIPE_STEP.toPx() }
+    val latestArousal by rememberUpdatedState(state.currentArousal)
+    val latestOnArousal by rememberUpdatedState(onArousalChange)
+    val latestHapticsOn by rememberUpdatedState(hapticsMode != com.example.media.HapticsMode.OFF)
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = bgColor,
@@ -224,32 +253,33 @@ fun ActiveSessionScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top bar: Mode, OLED Blackout, Audio/Headphone indicator, Always-visible Stop button
+            // ── Zone 1: slim header ─────────────────────────────────────────────
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "${state.mode.label} • ${state.phase.displayName}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = accentColor
+                        phaseTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = phaseColor,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("session_phase_title")
                     )
                     val soundLabel = when {
                         headphonesConnected -> "Headphones"
                         speakerOverride -> "Speaker"
-                        else -> "No sound (no headphones)"
+                        else -> "No sound"
                     }
                     val extras = buildList {
                         if (metronomeEnabled && (headphonesConnected || speakerOverride)) add("Metronome")
                         add("Haptics: ${hapticsMode.label.lowercase()}")
                     }
                     Text(
-                        (listOf(soundLabel) + extras).joinToString(" · "),
+                        (listOf(state.mode.label, soundLabel) + extras).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = fgColor.copy(alpha = 0.7f),
                         maxLines = 1
@@ -269,79 +299,69 @@ fun ActiveSessionScreen(
                 }
             }
 
-            // Compact phase progress + next phase preview (hidden in Blackout OLED mode)
-            if (!isBlackout && state.phase != SessionPhase.COMPLETE && state.nextPhaseLabel != null) {
-                val durSec = (state.phaseDurationMillis / 1000L).coerceAtLeast(1L)
-                val progress = (1f - phaseRemSec.toFloat() / durSec.toFloat()).coerceIn(0f, 1f)
-                Column(modifier = Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth().height(4.dp).testTag("session_phase_progress")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+            // Things that only show up now and then sit under the header, never in the dock.
+            if (!isBlackout) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (linkedAudioPausedForRest) {
                         Text(
-                            if (state.isInPeakHold) "Peak hold" else if (state.isInReleasePhase) "Release climb" else state.phase.displayName,
+                            "Audio paused during Edge rest. It resumes by itself.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = fgColor.copy(alpha = 0.75f)
-                        )
-                        Text(
-                            "Next: ${state.nextPhaseLabel} in ${formatMmSs(phaseRemSec)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = fgColor.copy(alpha = 0.75f)
+                            color = MaterialTheme.colorScheme.secondary
                         )
                     }
-                }
-            }
-
-            if (linkedAudioPausedForRest && !isBlackout) {
-                Text(
-                    "Audio paused during Edge rest — resumes automatically",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-            }
-
-            if (state.breakNudgeMessage != null && !isBlackout) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
+                    if (state.breakNudgeMessage != null) {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(state.breakNudgeMessage, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                IconButton(onClick = onDismissBreakNudge) {
+                                    Icon(Icons.Default.Close, contentDescription = "Dismiss break prompt")
+                                }
+                            }
+                        }
+                    }
+                    if (audioTrackName != null && state.phase != SessionPhase.COMPLETE) {
+                        AudioTrackCard(
+                            trackName = audioTrackName,
+                            notes = audioNotes,
+                            positionSec = audioPositionSec,
+                            durationMs = audioDurationMs,
+                            accentColor = accentColor,
+                            onSeek = onSeekAudio,
+                            onSkip = onSkipAudio
+                        )
+                    }
+                    if (state.currentCardTitle != null) {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                                Text(state.currentCardTitle, style = MaterialTheme.typography.titleMedium, color = accentColor)
+                                Text(state.currentCardInstruction ?: "", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                    // Counts as small chips instead of a full row of large text.
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                     ) {
-                        Text(state.breakNudgeMessage, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        IconButton(onClick = onDismissBreakNudge) {
-                            Icon(Icons.Default.Close, contentDescription = "Dismiss break prompt")
+                        StatPill("Edges ${state.edgeCount}", fgColor)
+                        StatPill("Close calls ${state.closeCallCount}", fgColor)
+                        if (state.finishOddsPercent >= 0) {
+                            StatPill(if (state.oddsHidden) "Odds hidden" else "Odds ${state.finishOddsPercent}%", fgColor)
                         }
                     }
                 }
             }
 
-            if (audioTrackName != null && !isBlackout && state.phase != SessionPhase.COMPLETE) {
-                AudioTrackCard(
-                    trackName = audioTrackName,
-                    notes = audioNotes,
-                    positionSec = audioPositionSec,
-                    durationMs = audioDurationMs,
-                    accentColor = accentColor,
-                    onSeek = onSeekAudio,
-                    onSkip = onSkipAudio
-                )
-            }
-
-            if (state.currentCardTitle != null && !isBlackout) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(state.currentCardTitle, style = MaterialTheme.typography.titleMedium, color = accentColor)
-                        Text(state.currentCardInstruction ?: "", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-
-            // Full-screen one-handed gesture zone with isolated timer + drawWithCache Canvas
-            Box(
+            // ── Zone 2: the ring ───────────────────────────────────────────────
+            // Tap = Edge, hold = pause, double tap = resume, swipe up or down = arousal.
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -352,217 +372,400 @@ fun ActiveSessionScreen(
                             onDoubleTap = { onResume() }
                         )
                     }
+                    .pointerInput(Unit) {
+                        var startLevel = 0
+                        var travel = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                startLevel = latestArousal
+                                travel = 0f
+                                dragArousal = startLevel
+                            },
+                            onDragEnd = { dragArousal = null },
+                            onDragCancel = { dragArousal = null },
+                            onVerticalDrag = { change, dy ->
+                                change.consume()
+                                travel -= dy
+                                val level = arousalAfterSwipe(startLevel, travel, swipeStepPx)
+                                if (level != dragArousal) {
+                                    dragArousal = level
+                                    latestOnArousal(level)
+                                    if (latestHapticsOn) hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        )
+                    }
                     .testTag("session_gesture_zone"),
                 contentAlignment = Alignment.Center
             ) {
-                // Draw-phase Canvas (drawWithCache + Path reuse, zero per-frame allocations)
+                // The ring takes whatever room is left, so it never gets squeezed into a corner.
+                val ringSize = (minOf(maxWidth, maxHeight) * 0.9f).coerceIn(140.dp, 340.dp)
+                val phaseDurSec = (state.phaseDurationMillis / 1000L).coerceAtLeast(0L)
+                val phaseProgress = if (phaseDurSec > 0L) {
+                    (1f - phaseRemSec.toFloat() / phaseDurSec.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    -1f
+                }
                 Box(
                     modifier = Modifier
-                        .size(240.dp)
+                        .size(ringSize)
                         .drawWithCache {
                             val center = Offset(size.width / 2f, size.height / 2f)
-                            val maxRadius = size.minDimension / 2f - 10f
+                            val arcStroke = 6.dp.toPx()
+                            val outerRadius = size.minDimension / 2f - arcStroke
+                            val pulseMax = outerRadius - 12.dp.toPx()
+                            val arcTopLeft = Offset(center.x - outerRadius, center.y - outerRadius)
+                            val arcSize = Size(outerRadius * 2f, outerRadius * 2f)
                             onDrawBehind {
-                                val r = maxRadius * pulseScale.value
+                                val r = pulseMax * pulseScale.value
                                 drawCircle(
-                                    color = accentColor.copy(alpha = if (isBlackout) 0.25f else 0.14f),
+                                    color = phaseColor.copy(alpha = if (isBlackout) 0.25f else 0.14f),
                                     radius = r,
                                     center = center
                                 )
                                 drawCircle(
-                                    color = accentColor.copy(alpha = if (isBlackout) 0.45f else 0.75f),
+                                    color = phaseColor.copy(alpha = if (isBlackout) 0.5f else 0.8f),
                                     radius = r,
                                     center = center,
                                     style = Stroke(width = 4.dp.toPx())
                                 )
+                                // Phase progress runs clockwise around the outside of the ring.
+                                if (phaseProgress >= 0f) {
+                                    drawCircle(
+                                        color = phaseColor.copy(alpha = 0.18f),
+                                        radius = outerRadius,
+                                        center = center,
+                                        style = Stroke(width = arcStroke)
+                                    )
+                                    drawArc(
+                                        color = phaseColor,
+                                        startAngle = -90f,
+                                        sweepAngle = 360f * phaseProgress,
+                                        useCenter = false,
+                                        topLeft = arcTopLeft,
+                                        size = arcSize,
+                                        style = Stroke(width = arcStroke, cap = StrokeCap.Round)
+                                    )
+                                }
                             }
-                        },
+                        }
+                        .testTag("session_phase_progress"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IsolatedTimerDisplay(elapsedSec = elapsedSec, phaseRemSec = phaseRemSec, fgColor = fgColor)
-                        if (state.phase == SessionPhase.BUILD && state.currentBpm > 0 && !isBlackout) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    ) {
+                        val swiping = dragArousal
+                        if (swiping != null) {
                             Text(
-                                "${com.example.engine.SessionTicker.bpmBucket(state.currentBpm)} BPM",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = accentColor
+                                "$swiping",
+                                style = MaterialTheme.typography.displayLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = phaseColor
                             )
-                        }
-                        if (state.phase == SessionPhase.BREATHE && !isBlackout) {
-                            val cycle = (elapsedSec % 10L)
-                            val breathCue = if (cycle < 4L) "Inhale (4s)" else "Exhale (6s)"
-                            Text(breathCue, style = MaterialTheme.typography.titleMedium, color = accentColor)
-                        } else if (state.phase == SessionPhase.SQUEEZE) {
-                            Text("Apply gentle steady pressure", style = MaterialTheme.typography.labelLarge, color = accentColor)
-                        } else if (state.isAwaitingArousalGate) {
-                            Text(
-                                "Drop arousal <= 3 to resume",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        } else if (!isBlackout) {
-                            Text(
-                                "Tap = Edge • Hold = Pause • 2x Tap = Resume",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fgColor.copy(alpha = 0.65f),
-                                textAlign = TextAlign.Center
-                            )
+                            Text("Arousal / 10", style = MaterialTheme.typography.labelLarge, color = fgColor.copy(alpha = 0.8f))
+                        } else {
+                            IsolatedTimerDisplay(elapsedSec = elapsedSec, phaseRemSec = phaseRemSec, fgColor = fgColor)
+                            if (state.phase == SessionPhase.BUILD && state.currentBpm > 0 && !isBlackout) {
+                                Text(
+                                    "${com.example.engine.SessionTicker.bpmBucket(state.currentBpm)} BPM",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = phaseColor
+                                )
+                            }
+                            if (state.phase == SessionPhase.BREATHE && !isBlackout) {
+                                val cycle = (elapsedSec % 10L)
+                                val breathCue = if (cycle < 4L) "Inhale (4s)" else "Exhale (6s)"
+                                Text(breathCue, style = MaterialTheme.typography.titleMedium, color = phaseColor)
+                            } else if (state.phase == SessionPhase.SQUEEZE) {
+                                Text("Apply gentle steady pressure", style = MaterialTheme.typography.labelLarge, color = phaseColor, textAlign = TextAlign.Center)
+                            } else if (state.isAwaitingArousalGate) {
+                                Text(
+                                    "Drop arousal <= 3 to resume",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            } else if (!isBlackout) {
+                                Text(
+                                    "Tap = Edge · Hold = Pause · 2× tap = Resume\nSwipe up or down = Arousal",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fgColor.copy(alpha = 0.65f),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
             }
 
             if (!isBlackout) {
-                // Live Arousal Sparkline via drawWithCache + reused Path
-                if (state.arousalTrace.size >= 2) {
-                    ArousalSparkline(
-                        trace = state.arousalTrace,
-                        lineColor = accentColor,
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
-                    )
-                }
+                UpNextStrip(upcoming = upcomingPhases, darkSurface = darkSurface, fgColor = fgColor)
 
-                // Counts & Arousal Slider
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                // ── Zone 3: the dock, within thumb reach ───────────────────────────
+                Surface(
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    color = if (isLowLight) Color(0xFF0B1016) else MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = if (isLowLight) fgColor else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth().testTag("session_dock")
                 ) {
-                    Text("Edges: ${state.edgeCount}", style = MaterialTheme.typography.titleMedium)
-                    Text("Close Calls: ${state.closeCallCount}", style = MaterialTheme.typography.titleMedium)
-                    if (state.finishOddsPercent >= 0) {
-                        Text(
-                            if (state.oddsHidden) "Odds: Hidden" else "Odds: ${state.finishOddsPercent}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
-
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Arousal Level", style = MaterialTheme.typography.bodyMedium)
-                        Text("${state.currentArousal} / 10", style = MaterialTheme.typography.labelLarge, color = accentColor)
-                    }
-                    Slider(
-                        value = state.currentArousal.toFloat(),
-                        onValueChange = { onArousalChange(it.roundToInt()) },
-                        valueRange = 0f..10f,
-                        steps = 9
-                    )
-                }
-
-                // Primary action buttons
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = onTapEdge,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edge_button")
-                    ) { Text("Edge") }
-                    OutlinedButton(
-                        onClick = onTapCloseCall,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("close_call_button")
-                    ) { Text("Close Call") }
-                    OutlinedButton(
-                        onClick = { if (state.phase == SessionPhase.PAUSED) onResume() else onPause() },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) { Text(if (state.phase == SessionPhase.PAUSED) "Resume" else "Pause") }
-                }
-
-                if (isAudioSyncSession && state.currentCardTitle == com.example.engine.EdgeRestOverride.CARD_TITLE) {
-                    OutlinedButton(
-                        onClick = onEndEdgeRest,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    ) { Text("Back to the audio's pace now") }
-                }
-
-                // Live pace nudge (-5% / 100% / +5%)
-                if (state.phase != SessionPhase.PAUSED && state.phase != SessionPhase.REST) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Pace", style = MaterialTheme.typography.labelMedium, color = fgColor.copy(alpha = 0.75f))
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = { onNudgeTempo(-5) },
-                            enabled = state.tempoScalePercent > 80,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("nudge_tempo_down")
-                        ) { Text("-5%") }
-                        Text(
-                            "${state.tempoScalePercent}%",
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            color = accentColor
+                        ArousalControl(
+                            level = state.currentArousal,
+                            trace = state.arousalTrace,
+                            lineColor = phaseColor,
+                            onChange = onArousalChange,
+                            hapticsOn = hapticsMode != com.example.media.HapticsMode.OFF
                         )
-                        OutlinedButton(
-                            onClick = { onNudgeTempo(5) },
-                            enabled = state.tempoScalePercent < 120,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("nudge_tempo_up")
-                        ) { Text("+5%") }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onTapEdge,
+                                modifier = Modifier.weight(1.6f).heightIn(min = 64.dp).testTag("edge_button")
+                            ) { Text("Edge", style = MaterialTheme.typography.titleMedium) }
+                            OutlinedButton(
+                                onClick = onTapCloseCall,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 64.dp).testTag("close_call_button")
+                            ) { Text("Close call", textAlign = TextAlign.Center) }
+                            OutlinedButton(
+                                onClick = { if (state.phase == SessionPhase.PAUSED) onResume() else onPause() },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 64.dp)
+                            ) { Text(if (state.phase == SessionPhase.PAUSED) "Resume" else "Pause") }
+                        }
+
+                        if (isAudioSyncSession && state.currentCardTitle == com.example.engine.EdgeRestOverride.CARD_TITLE) {
+                            OutlinedButton(
+                                onClick = onEndEdgeRest,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) { Text("Back to the audio's pace now") }
+                        }
+
+                        // Live pace nudge (-5% / 100% / +5%)
+                        if (state.phase != SessionPhase.PAUSED && state.phase != SessionPhase.REST) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Pace", style = MaterialTheme.typography.labelMedium)
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedButton(
+                                    onClick = { onNudgeTempo(-5) },
+                                    enabled = state.tempoScalePercent > 80,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("nudge_tempo_down")
+                                ) { Text("-5%") }
+                                Text(
+                                    "${state.tempoScalePercent}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    color = accentColor
+                                )
+                                OutlinedButton(
+                                    onClick = { onNudgeTempo(5) },
+                                    enabled = state.tempoScalePercent < 120,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("nudge_tempo_up")
+                                ) { Text("+5%") }
+                            }
+                        }
+
+                        var showOptions by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (state.mode == SessionMode.ORGASM) {
+                                Button(
+                                    onClick = onOrgasm,
+                                    colors = if (isReleasing) {
+                                        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary, contentColor = MaterialTheme.colorScheme.onTertiary)
+                                    } else {
+                                        ButtonDefaults.buttonColors()
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("orgasm_button")
+                                ) { Text("I came") }
+                                if (!isReleasing) {
+                                    OutlinedButton(
+                                        onClick = onSkipToRelease,
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("skip_to_release_button")
+                                    ) { Text("Skip to release") }
+                                }
+                            } else {
+                                TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("Lost Control")
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            FilledTonalButton(
+                                onClick = { showOptions = true },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("session_options_button")
+                            ) { Text("Sound & feel") }
+                        }
+                        if (showOptions) {
+                            SessionOptionsSheet(
+                                onDismiss = { showOptions = false },
+                                isLowLight = isLowLight,
+                                audioCuesEnabled = audioCuesEnabled,
+                                metronomeEnabled = metronomeEnabled,
+                                hapticsMode = hapticsMode,
+                                headphonesConnected = headphonesConnected,
+                                speakerOverride = speakerOverride,
+                                ambientSound = ambientSound,
+                                isAudioSyncSession = isAudioSyncSession,
+                                edgeRestSec = edgeRestSec,
+                                onToggleLowLight = onToggleLowLight,
+                                onToggleAudioCues = onToggleAudioCues,
+                                onToggleMetronome = onToggleMetronome,
+                                onSetHapticsMode = onSetHapticsMode,
+                                onToggleSpeakerOverride = onToggleSpeakerOverride,
+                                onSetAmbient = onSetAmbient,
+                                onSetEdgeRest = onSetEdgeRest,
+                                arousalPace = arousalPace,
+                                onSetArousalPace = onSetArousalPace
+                            )
+                        }
                     }
                 }
+            } else {
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
 
-                var showOptions by remember { mutableStateOf(false) }
+/** How far a finger moves on the ring for one step of arousal. */
+private val AROUSAL_SWIPE_STEP = 28.dp
+
+@Composable
+private fun StatPill(text: String, fgColor: Color) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = fgColor.copy(alpha = 0.08f),
+        contentColor = fgColor
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            maxLines = 1
+        )
+    }
+}
+
+/** The next few phases with their colour and length, so you can see what's coming. */
+@Composable
+private fun UpNextStrip(upcoming: List<UpcomingPhase>, darkSurface: Boolean, fgColor: Color) {
+    if (upcoming.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("session_up_next"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Up next", style = MaterialTheme.typography.labelMedium, color = fgColor.copy(alpha = 0.7f))
+        upcoming.forEach { up ->
+            val c = sessionPhaseColor(up.phase, darkSurface, release = up.isRelease)
+            Surface(shape = RoundedCornerShape(50), color = c.copy(alpha = 0.16f), contentColor = fgColor) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (state.mode == SessionMode.ORGASM) {
-                        Button(
-                            onClick = onOrgasm,
-                            colors = if (state.isInReleasePhase || state.isInPeakHold) {
-                                ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary, contentColor = MaterialTheme.colorScheme.onTertiary)
-                            } else {
-                                ButtonDefaults.buttonColors()
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("orgasm_button")
-                        ) { Text("I came") }
-                        if (!state.isInReleasePhase && !state.isInPeakHold) {
-                            OutlinedButton(
-                                onClick = onSkipToRelease,
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("skip_to_release_button")
-                            ) { Text("Skip to release") }
-                        }
-                    } else {
-                        TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("Lost Control")
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    FilledTonalButton(
-                        onClick = { showOptions = true },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("session_options_button")
-                    ) { Text("Sound & feel") }
-                }
-                if (showOptions) {
-                    SessionOptionsSheet(
-                        onDismiss = { showOptions = false },
-                        isLowLight = isLowLight,
-                        audioCuesEnabled = audioCuesEnabled,
-                        metronomeEnabled = metronomeEnabled,
-                        hapticsMode = hapticsMode,
-                        headphonesConnected = headphonesConnected,
-                        speakerOverride = speakerOverride,
-                        ambientSound = ambientSound,
-                        isAudioSyncSession = isAudioSyncSession,
-                        edgeRestSec = edgeRestSec,
-                        onToggleLowLight = onToggleLowLight,
-                        onToggleAudioCues = onToggleAudioCues,
-                        onToggleMetronome = onToggleMetronome,
-                        onSetHapticsMode = onSetHapticsMode,
-                        onToggleSpeakerOverride = onToggleSpeakerOverride,
-                        onSetAmbient = onSetAmbient,
-                        onSetEdgeRest = onSetEdgeRest,
-                        arousalPace = arousalPace,
-                        onSetArousalPace = onSetArousalPace
+                    Box(Modifier.size(8.dp).background(c, CircleShape))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "${up.label} ${formatMmSs(up.durationMillis / 1000L)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
                     )
                 }
             }
         }
+    }
+}
+
+/** Big − and + buttons around the current level and its recent trace. */
+@Composable
+private fun ArousalControl(
+    level: Int,
+    trace: List<Pair<Long, Int>>,
+    lineColor: Color,
+    onChange: (Int) -> Unit,
+    hapticsOn: Boolean
+) {
+    val hapticFeedback = LocalHapticFeedback.current
+    fun set(to: Int) {
+        val clamped = to.coerceIn(0, 10)
+        if (clamped == level) return
+        onChange(clamped)
+        if (hapticsOn) hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        FilledTonalButton(
+            onClick = { set(level - 1) },
+            enabled = level > 0,
+            shape = CircleShape,
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.size(56.dp).testTag("arousal_down")
+        ) { Text("−", style = MaterialTheme.typography.headlineMedium) }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text("Arousal", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "$level / 10",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = lineColor,
+                    modifier = Modifier.testTag("arousal_level")
+                )
+            }
+            if (trace.size >= 2) {
+                ArousalSparkline(trace = trace, lineColor = lineColor, modifier = Modifier.fillMaxWidth().height(24.dp))
+            } else {
+                // Ten segments, filled up to the current level.
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(24.dp).padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    repeat(10) { i ->
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(
+                                    if (i < level) lineColor else lineColor.copy(alpha = 0.18f),
+                                    RoundedCornerShape(2.dp)
+                                )
+                        )
+                    }
+                }
+            }
+        }
+        FilledTonalButton(
+            onClick = { set(level + 1) },
+            enabled = level < 10,
+            shape = CircleShape,
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.size(56.dp).testTag("arousal_up")
+        ) { Text("+", style = MaterialTheme.typography.headlineMedium) }
     }
 }
 
@@ -733,16 +936,20 @@ private fun OptionSwitchRow(title: String, subtitle: String, checked: Boolean, o
 
 @Composable
 private fun IsolatedTimerDisplay(elapsedSec: Long, phaseRemSec: Long, fgColor: Color) {
-    val mainText = remember(elapsedSec) { formatMmSs(elapsedSec) }
+    // A timed phase shows its countdown big, with the session's total time under it.
+    // Open-ended sessions (no phase timer) show the total time big instead.
+    val timed = phaseRemSec > 0L
+    val mainText = remember(elapsedSec, phaseRemSec) { formatMmSs(if (timed) phaseRemSec else elapsedSec) }
     Text(
         text = mainText,
         style = MaterialTheme.typography.displayLarge,
         color = fgColor,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.testTag("session_main_timer")
     )
-    if (phaseRemSec > 0L) {
+    if (timed) {
         Text(
-            text = "Phase ${formatMmSs(phaseRemSec)}",
+            text = "Total ${formatMmSs(elapsedSec)}",
             style = MaterialTheme.typography.labelLarge,
             color = fgColor.copy(alpha = 0.78f)
         )
