@@ -39,6 +39,7 @@ import com.example.data.EdgeEventEntity
 import com.example.data.EdgeSessionEntity
 import com.example.engine.FinishOutcome
 import com.example.engine.SessionLiveState
+import com.example.engine.SessionMode
 import com.example.engine.SessionPhase
 import com.example.media.AmbientSoundType
 import java.util.Locale
@@ -73,6 +74,7 @@ fun ActiveSessionScreen(
     onArousalChange: (Int) -> Unit,
     onLostControl: () -> Unit,
     onStop: () -> Unit,
+    onOrgasm: () -> Unit = {},
     onDismissBreakNudge: () -> Unit,
     onToggleBlackout: () -> Unit,
     onToggleLowLight: () -> Unit,
@@ -441,8 +443,15 @@ fun ActiveSessionScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Lost Control")
+                    if (state.mode == SessionMode.ORGASM) {
+                        Button(
+                            onClick = onOrgasm,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("orgasm_button")
+                        ) { Text("I came") }
+                    } else {
+                        TextButton(onClick = onLostControl, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Lost Control")
+                        }
                     }
                     FilledTonalButton(
                         onClick = { showOptions = true },
@@ -722,7 +731,7 @@ private fun PostSessionReviewScreen(
             if (outcome != FinishOutcome.NOT_USED) {
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = if (outcome == FinishOutcome.ALLOWED) {
+                        containerColor = if (outcome == FinishOutcome.ALLOWED || outcome == FinishOutcome.ORGASM) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerHighest
@@ -730,7 +739,10 @@ private fun PostSessionReviewScreen(
                     )
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Finish Decision: ${outcome.label}", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            if (outcome == FinishOutcome.ORGASM) "Orgasm reached" else "Finish Decision: ${outcome.label}",
+                            style = MaterialTheme.typography.titleLarge
+                        )
                         if (state.finishOddsPercent >= 0) {
                             Text("Locked odds at start: ${state.finishOddsPercent}%", style = MaterialTheme.typography.bodyMedium)
                         }
@@ -896,6 +908,7 @@ private fun ReplayTimelineChart(
                                 "EDGE" -> drawCircle(color = Color(0xFFF59E0B), radius = 5.dp.toPx(), center = Offset(x, 12f))
                                 "CLOSE_CALL" -> drawCircle(color = Color(0xFF34D399), radius = 4.dp.toPx(), center = Offset(x, 24f))
                                 "LOST_CONTROL" -> drawCircle(color = Color(0xFFEF4444), radius = 5.dp.toPx(), center = Offset(x, 12f))
+                                "ORGASM" -> drawCircle(color = Color(0xFFEC4899), radius = 6.dp.toPx(), center = Offset(x, 12f))
                             }
                         }
                     }

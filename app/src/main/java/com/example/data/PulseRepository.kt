@@ -263,7 +263,11 @@ class PulseRepository(
                 energyLevel = 4,
                 contextType = "EDGE_SESSION",
                 notes = notes.ifBlank {
-                    "Edge Mode (${liveState.mode.label}): ${summary.edgeCount} edges, ${summary.closeCallCount} close calls, Control ${summary.controlScore}/100."
+                    if (liveState.finishOutcome == com.example.engine.FinishOutcome.ORGASM) {
+                        "Orgasm Mode: finished after ${summary.edgeCount} edges."
+                    } else {
+                        "Edge Mode (${liveState.mode.label}): ${summary.edgeCount} edges, ${summary.closeCallCount} close calls, Control ${summary.controlScore}/100."
+                    }
                 },
                 createdAt = now,
                 updatedAt = now

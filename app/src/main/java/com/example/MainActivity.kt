@@ -391,6 +391,7 @@ private fun PulseUnlockedApp(
             onResume = { edgeVm.onResumeTap() },
             onArousalChange = { edgeVm.onArousalSliderChange(it) },
             onLostControl = { edgeVm.onLostControlTap() },
+            onOrgasm = { edgeVm.onOrgasmTap() },
             onStop = { edgeVm.onStopSessionTap() },
             onDismissBreakNudge = { edgeVm.onDismissBreakNudge() },
             onToggleBlackout = { edgeVm.toggleBlackoutMode() },
@@ -548,6 +549,7 @@ private fun PulseUnlockedApp(
                                 edgeVm.startGuidedOrProtocol(preset, tempo, rounds, odds, hidden, proto, progId, settings)
                             },
                             onStartDeck = { odds, hidden -> edgeVm.startDeckSession(cards, odds, hidden, settings) },
+                            onStartOrgasm = { pace, edges -> edgeVm.startOrgasmSession(pace, edges, settings) },
                             onStartRoutine = { r, odds, hidden, partner ->
                                 edgeVm.startRoutineSession(r, cards, odds, hidden, partner, settings)
                             },

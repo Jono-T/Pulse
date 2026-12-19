@@ -264,6 +264,49 @@ class SessionEngine(
         )
     }
 
+    /**
+     * Orgasm Mode: warm up, edge [edgesFirst] times (tapping Edge goes straight to a short
+     * rest), then ramp to peak pace and hold it until [recordOrgasm]. No Finish Decision.
+     */
+    fun startOrgasmSession(
+        pace: OrgasmPace,
+        edgesFirst: Int,
+        maxMinutes: Int = 60,
+        coach: CoachSnapshot? = null,
+        enableBreakNudges: Boolean = true
+    ): SessionLiveState {
+        val list = OrgasmPlan.steps(pace, edgesFirst)
+        val planMinutes = OrgasmPlan.totalMinutes(pace, edgesFirst) + 1
+        return startSessionInternal(
+            mode = SessionMode.ORGASM,
+            protocolType = null,
+            tempo = TempoPattern.RAMP,
+            stepsList = list,
+            finishOdds = -1,
+            oddsHidden = false,
+            maxMinutes = maxOf(maxMinutes, planMinutes),
+            coach = coach,
+            programId = null,
+            routineId = null,
+            cards = emptyList(),
+            breakNudges = enableBreakNudges
+        )
+    }
+
+    /** Orgasm Mode's edges are done once no rest is left in the plan: it's the final climb. */
+    private fun isOrgasmRelease(): Boolean =
+        state.mode == SessionMode.ORGASM &&
+            (stepIndex until steps.size).none { steps[it].phase == SessionPhase.REST }
+
+    /** Ends the session as a finish: logged as an orgasm, never as lost control. */
+    fun recordOrgasm(): SessionLiveState {
+        advanceTime()
+        if (state.phase == SessionPhase.COMPLETE || state.phase == SessionPhase.IDLE) return state
+        recordEvent("ORGASM", arousalLevel = state.currentArousal)
+        state = state.copy(finishOutcome = FinishOutcome.ORGASM)
+        return completeSession()
+    }
+
     private fun startSessionInternal(
         mode: SessionMode,
         protocolType: ProtocolType?,
@@ -419,6 +462,8 @@ class SessionEngine(
 
     private fun shapeForArousal(raw: Int): Int {
         if (!arousalResponsive || raw <= 0 || state.mode == SessionMode.AUDIO_SYNC || state.phase != SessionPhase.BUILD) return raw
+        // Orgasm Mode's final climb keeps building however high arousal gets.
+        if (isOrgasmRelease()) return raw
         val f = TempoCalculator.arousalFactor(
             state.currentArousal,
             TempoCalculator.isRisingFast(state.arousalTrace, state.totalActiveMillis)
@@ -506,13 +551,16 @@ class SessionEngine(
         // Start-Stop / Squeeze automatically pauses when edge is reached
         if (state.protocolType == ProtocolType.START_STOP || state.protocolType == ProtocolType.SQUEEZE) {
             enterProtocolRest()
+        } else if (state.mode == SessionMode.ORGASM && state.phase == SessionPhase.BUILD && !isOrgasmRelease()) {
+            // Orgasm Mode's edges: rest now, then climb to the next one.
+            enterProtocolRest()
         } else if (state.phase == SessionPhase.BUILD) {
             state = state.copy(currentBpm = paceNow())
         }
         return state
     }
 
-    /** Start–Stop / Squeeze: jump straight to this round's rest (or squeeze) phase. */
+    /** Start–Stop / Squeeze / Orgasm Mode edges: jump straight to this round's rest (or squeeze) phase. */
     private fun enterProtocolRest() {
         val restIdx = if (steps.isEmpty()) null else (stepIndex until steps.size).firstOrNull {
             steps[it].phase == SessionPhase.REST ||
@@ -713,7 +761,11 @@ class SessionEngine(
             targetBuildSec = targetBuildSec,
             lostControl = state.lostControl
         )
-        val takeaway = AdaptiveCoachEngine.generateTakeaway(summary, coachModel)
+        val takeaway = if (state.finishOutcome == FinishOutcome.ORGASM) {
+            OrgasmPlan.takeaway(state.totalActiveMillis, summary.edgeCount)
+        } else {
+            AdaptiveCoachEngine.generateTakeaway(summary, coachModel)
+        }
         state = state.copy(
             phase = SessionPhase.COMPLETE,
             summary = summary,
